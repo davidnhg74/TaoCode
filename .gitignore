@@ -1,0 +1,33 @@
+# ---------------------------------------------------------------------------
+# Secrets. This repo is public. Nothing here is negotiable.
+# ---------------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+.chutes/
+**/secrets.json
+**/*.secret
+
+# Rust
+target/
+**/*.rs.bk
+
+# Node / Vite / Tauri
+node_modules/
+dist/
+dist-ssr/
+*.local
+apps/gui/src-tauri/target/
+apps/gui/src-tauri/gen/
+
+# Spike artifacts: raw transcripts can contain absolute paths and tool output.
+spikes/out/
+
+# macOS
+.DS_Store
+
+# Python bytecode from the Phase 0 spike
+__pycache__/
+*.pyc

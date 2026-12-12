@@ -1,0 +1,19 @@
+[package]
+name = "taocode-cli"
+description = "Tao Code: an open-source terminal coding agent running on Chutes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "tao"
+path = "src/main.rs"
+
+[dependencies]
+taocode-core = { path = "../taocode-core", version = "0.1.0" }
+clap.workspace = true
+tokio.workspace = true
+serde_json.workspace = true

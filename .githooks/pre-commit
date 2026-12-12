@@ -1,0 +1,24 @@
+#!/bin/sh
+# Block Chutes API keys from ever entering history. This repo is public.
+#
+# Chutes keys look like `cpk_` followed by a long hex/base64-ish run. We match
+# conservatively on length so that the literal string "cpk_" in documentation
+# and prose does not trip the hook, but a real key cannot slip through.
+#
+# Install: git config core.hooksPath .githooks
+set -e
+
+if git diff --cached -U0 | grep -nE 'cpk_[A-Za-z0-9_-]{32,}'; then
+    echo ""
+    echo "BLOCKED: a staged change looks like it contains a Chutes API key (cpk_...)."
+    echo "Remove it. Keys belong in the OS keychain or CHUTES_API_KEY, never in the repo."
+    exit 1
+fi
+
+# Catch the other common slip: committing a key file by name.
+if git diff --cached --name-only | grep -qE '(^|/)\.chutes-key$|(^|/)\.env$|\.key$'; then
+    echo "BLOCKED: refusing to commit a key/secret file."
+    exit 1
+fi
+
+exit 0

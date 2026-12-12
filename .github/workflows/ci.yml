@@ -1,0 +1,45 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    # macOS is the only supported target today; the GUI phase will need it and
+    # keeping CI on it avoids discovering macOS-only breakage at release time.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      # No CHUTES_API_KEY is configured for CI, by design: the network tests
+      # skip themselves without one, so a fork's PR gets a green build and no
+      # secret is ever exposed to untrusted workflow code.
+      - name: Unit tests
+        run: cargo test --workspace --lib
+
+      - name: Scalar metric
+        run: echo "passing tests = $(./scripts/scalar.sh)"
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Formatting
+        run: cargo fmt --all --check
+
+      - name: Confirm no API key is baked into the tree
+        run: |
+          if grep -rIn --exclude-dir=.git --exclude-dir=target -E 'cpk_[A-Za-z0-9_-]{32,}' .; then
+            echo "::error::a Chutes API key appears in the repository"
+            exit 1
+          fi
+          echo "clean: no key material found"

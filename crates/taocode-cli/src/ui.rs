@@ -1,0 +1,342 @@
+//! Terminal output and the permission prompt.
+//!
+//! # The permission prompt is the product's safety boundary
+//!
+//! Everything else in this file is cosmetics. The prompt is not. Two rules it
+//! must never break:
+//!
+//! 1. **Show the literal thing being approved.** The exact command string, the
+//!    exact diff. Never a summary. A user approving `rm -rf build/` has to see
+//!    that text, because the whole point is that they can catch a mistake the
+//!    model is about to make.
+//! 2. **Anything that is not a clear yes is a no.** End of input, an
+//!    unreadable terminal, a stray keystroke — all deny. There is no
+//!    "probably fine" branch, and the default on bare Enter is deny.
+//!
+//! Colour is written only when stdout is a terminal, so piping to a file or
+//! another program produces clean text rather than escape codes.
+
+use std::io::{IsTerminal, Write};
+
+use taocode_core::permission::{Decision, PermissionRequest};
+
+pub struct Style {
+    colour: bool,
+}
+
+impl Style {
+    pub fn detect() -> Self {
+        // Honour NO_COLOR, which is the de facto standard, and skip colour
+        // when output is redirected.
+        let no_color = std::env::var_os("NO_COLOR").is_some();
+        Self {
+            colour: std::io::stdout().is_terminal() && !no_color,
+        }
+    }
+
+    /// Colour-free style. Used by tests, which assert on exact strings.
+    #[cfg(test)]
+    pub fn plain() -> Self {
+        Self { colour: false }
+    }
+
+    fn wrap(&self, code: &str, text: &str) -> String {
+        if self.colour {
+            format!("\x1b[{code}m{text}\x1b[0m")
+        } else {
+            text.to_string()
+        }
+    }
+
+    pub fn dim(&self, t: &str) -> String {
+        self.wrap("2", t)
+    }
+    pub fn bold(&self, t: &str) -> String {
+        self.wrap("1", t)
+    }
+    pub fn red(&self, t: &str) -> String {
+        self.wrap("31", t)
+    }
+    pub fn green(&self, t: &str) -> String {
+        self.wrap("32", t)
+    }
+    pub fn yellow(&self, t: &str) -> String {
+        self.wrap("33", t)
+    }
+    pub fn cyan(&self, t: &str) -> String {
+        self.wrap("36", t)
+    }
+
+    /// Colour a diff line by its leading marker.
+    pub fn diff_line(&self, line: &str) -> String {
+        if line.starts_with('+') {
+            self.green(line)
+        } else if line.starts_with('-') {
+            self.red(line)
+        } else if line.starts_with("---") || line.starts_with("+++") {
+            self.dim(line)
+        } else {
+            line.to_string()
+        }
+    }
+}
+
+/// Asks the user on stdin. Denies on anything that is not an explicit yes.
+pub struct TerminalApprover {
+    style: Style,
+    /// Set when the terminal cannot be read, so the reason is explained once
+    /// rather than on every call.
+    explained_non_interactive: bool,
+}
+
+impl TerminalApprover {
+    pub fn new(style: Style) -> Self {
+        Self {
+            style,
+            explained_non_interactive: false,
+        }
+    }
+}
+
+impl taocode_core::agent::Approver for TerminalApprover {
+    fn ask(&mut self, request: &PermissionRequest) -> Decision {
+        let s = &self.style;
+
+        println!();
+        println!(
+            "{} {}",
+            s.yellow("‣ permission needed:"),
+            s.bold(&request.summary)
+        );
+
+        // Rule 1: the literal thing, never a paraphrase.
+        if let Some(detail) = &request.detail {
+            println!();
+            for line in detail.lines() {
+                println!("  {}", s.diff_line(line));
+            }
+        }
+        println!();
+
+        // Rule 2: if the terminal cannot be read, that is a no.
+        if !std::io::stdin().is_terminal() {
+            if !self.explained_non_interactive {
+                eprintln!(
+                    "{}",
+                    s.red(
+                        "  denied: stdin is not a terminal, so there is nobody to ask. \
+                         Run interactively, or pass --dangerously-skip-permissions if you \
+                         have read what this will do."
+                    )
+                );
+                self.explained_non_interactive = true;
+            }
+            return Decision::Deny;
+        }
+
+        print!(
+            "  {} [{}es / {}o / {}lways allow this exact thing] ",
+            s.bold("allow?"),
+            s.green("y"),
+            s.red("N"),
+            s.cyan("a")
+        );
+        let _ = std::io::stdout().flush();
+
+        let mut line = String::new();
+        match std::io::stdin().read_line(&mut line) {
+            // End of input is not consent.
+            Ok(0) | Err(_) => Decision::Deny,
+            Ok(_) => match line.trim().to_ascii_lowercase().as_str() {
+                "y" | "yes" => Decision::Allow,
+                "a" | "always" => Decision::AllowAlways,
+                // Bare Enter, "n", or anything unrecognised.
+                _ => Decision::Deny,
+            },
+        }
+    }
+}
+
+/// Render the agent's event stream to the terminal.
+pub struct Renderer {
+    pub style: Style,
+    /// Whether reasoning (chain-of-thought) is shown.
+    pub show_reasoning: bool,
+    /// True once any assistant text has been printed this turn, so a newline
+    /// is only emitted when there is something to terminate.
+    mid_text: bool,
+}
+
+impl Renderer {
+    pub fn new(style: Style, show_reasoning: bool) -> Self {
+        Self {
+            style,
+            show_reasoning,
+            mid_text: false,
+        }
+    }
+
+    pub fn handle(&mut self, event: &taocode_core::AgentEvent) {
+        use taocode_core::AgentEvent as E;
+        // Each arm finishes any in-progress streamed line *before* borrowing
+        // `self.style`, so the mutable and immutable borrows never overlap.
+        match event {
+            E::TurnStarted { .. } | E::ToolAutoApproved { .. } | E::CostUpdate { .. } => {}
+            E::ReasoningDelta(r) => {
+                if self.show_reasoning {
+                    print!("{}", self.style.dim(r));
+                    let _ = std::io::stdout().flush();
+                }
+            }
+            E::Text(t) => {
+                // Streamed in fragments, so print without a newline and let
+                // the model's own formatting come through.
+                print!("{t}");
+                let _ = std::io::stdout().flush();
+                self.mid_text = true;
+            }
+            E::ToolStarted { name, summary, .. } => {
+                self.end_text();
+                let label = self.style.dim(&format!("[{name}]"));
+                println!("  {label} {}", self.style.dim(summary));
+            }
+            E::ToolDenied { summary, .. } => {
+                self.end_text();
+                println!("  {} {summary}", self.style.red("denied:"));
+            }
+            E::ToolFinished {
+                name,
+                output,
+                is_error,
+                ..
+            } => {
+                if *is_error {
+                    self.end_text();
+                    let first = output.lines().next().unwrap_or("").trim().to_string();
+                    let label = self.style.red(&format!("[{name}] error:"));
+                    println!("  {label} {first}");
+                }
+            }
+            E::Finished { reason } => {
+                let reason = *reason;
+                self.end_text();
+                self.report_stop(reason);
+            }
+        }
+    }
+
+    fn end_text(&mut self) {
+        if self.mid_text {
+            println!();
+            self.mid_text = false;
+        }
+    }
+
+    /// Say why the loop stopped, when it stopped for a reason the user needs
+    /// to act on. A normal completion says nothing.
+    fn report_stop(&self, reason: taocode_core::StopReason) {
+        use taocode_core::StopReason as R;
+        let s = &self.style;
+        match reason {
+            R::Completed => {}
+            R::SpendCap => println!(
+                "\n{}",
+                s.yellow(
+                    "Stopped: session spend cap reached. Raise it with --cap, or start a \
+                     new session."
+                )
+            ),
+            R::TurnLimit => println!(
+                "\n{}",
+                s.yellow(
+                    "Stopped: hit the maximum number of steps without finishing. Try a \
+                     narrower request."
+                )
+            ),
+            R::RepeatedItself => println!(
+                "\n{}",
+                s.yellow(
+                    "Stopped: the model kept repeating the same tool call. Try rephrasing, \
+                     or a different model with --model."
+                )
+            ),
+            R::Denied => println!(
+                "\n{}",
+                s.yellow("Stopped: permission was refused and the model had nothing else to try.")
+            ),
+        }
+    }
+
+    /// One-line cost summary.
+    pub fn cost_summary(&self, cost: &taocode_core::CostTracker) -> String {
+        let s = &self.style;
+        let cap = match cost.cap_usd() {
+            Some(c) => format!(" of ${c:.2}"),
+            None => " (uncapped)".to_string(),
+        };
+        s.dim(&format!(
+            "${:.4}{cap} · {} requests · {:.0}% of input served from cache",
+            cost.spent_usd(),
+            cost.requests(),
+            cost.cache_hit_rate() * 100.0,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_style_emits_no_escape_codes() {
+        // Piping to a file must produce clean text.
+        let s = Style::plain();
+        assert_eq!(s.red("danger"), "danger");
+        assert_eq!(s.bold("x"), "x");
+        assert!(!s.diff_line("+ added").contains('\x1b'));
+    }
+
+    #[test]
+    fn colour_style_wraps_and_resets() {
+        let s = Style { colour: true };
+        let out = s.green("ok");
+        assert!(out.starts_with("\x1b[32m"));
+        assert!(out.ends_with("\x1b[0m"));
+    }
+
+    #[test]
+    fn diff_lines_are_coloured_by_marker() {
+        let s = Style { colour: true };
+        assert!(s.diff_line("+ new").contains("32m"), "additions green");
+        assert!(s.diff_line("- old").contains("31m"), "removals red");
+    }
+
+    #[test]
+    fn cost_summary_shows_spend_cap_and_cache_rate() {
+        let r = Renderer::new(Style::plain(), false);
+        let cost = taocode_core::CostTracker::with_cap(Some(5.0));
+        let out = r.cost_summary(&cost);
+        assert!(out.contains("$0.0000"), "{out}");
+        assert!(out.contains("of $5.00"), "{out}");
+        assert!(out.contains("cache"), "{out}");
+    }
+
+    #[test]
+    fn cost_summary_says_uncapped_rather_than_implying_a_limit() {
+        let r = Renderer::new(Style::plain(), false);
+        let out = r.cost_summary(&taocode_core::CostTracker::with_cap(None));
+        assert!(out.contains("uncapped"), "{out}");
+    }
+
+    #[test]
+    fn stop_reasons_other_than_completion_are_explained() {
+        // A user who hits a cap or a turn limit needs to know what to do; a
+        // normal completion needs no commentary.
+        use taocode_core::StopReason as R;
+        for reason in [R::SpendCap, R::TurnLimit, R::RepeatedItself, R::Denied] {
+            // Exercised for panics and for the absence of a silent branch.
+            Renderer::new(Style::plain(), false).report_stop(reason);
+        }
+        Renderer::new(Style::plain(), false).report_stop(R::Completed);
+    }
+}

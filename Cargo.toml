@@ -1,0 +1,33 @@
+[workspace]
+members = ["crates/taocode-core", "crates/taocode-cli"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "Apache-2.0"
+repository = "https://github.com/davidnhg74/TaoCode"
+authors = ["Tao Code contributors"]
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "charset", "http2"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+# Used only by the grep tool. The model supplies the pattern, so the crate's
+# linear-time guarantee matters: a backtracking engine would let a bad pattern
+# hang the agent.
+regex = "1"
+# One keyring entry holds the user's Chutes API key. See secrets.rs for why
+# this is a single entry rather than an encrypted vault.
+keyring = "4"
+clap = { version = "4", features = ["derive"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+strip = true
