@@ -255,6 +255,26 @@ The cost of that approach is coverage: tables, images and inline HTML are not
 supported, and anything unrecognised is shown as written. That is what the app
 did for everything before, and it is never wrong, only plain.
 
+### Plan mode
+
+Investigate and propose, without changing anything:
+
+```
+tao --plan "fix the off-by-one in ledger.py"
+```
+
+In the desktop app it is the **Plan mode** button in the sidebar, and while it is on
+a `PLAN` badge sits on the project and a banner sits above the conversation.
+
+Reads, searches and git inspection work as usual. Every file change and shell command
+is refused — **including ones a saved rule would allow, and including when permission
+prompts are turned off**. Plan mode is checked before both, so neither can defeat it.
+
+The agent investigates, then calls `exit_plan_mode` with a plan. You see the plan in
+the ordinary permission prompt and approve or reject it. On approval the mode ends and
+the agent carries the plan out, in the same turn. On rejection it stays in plan mode
+and revises.
+
 ### Resuming
 
 Conversations are saved to `.tao/sessions/` after every exchange — including one that

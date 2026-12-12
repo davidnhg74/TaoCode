@@ -474,6 +474,23 @@ impl<C: Completer> Agent<C> {
                     reason: "permission prompts bypassed for this session".into(),
                 });
             }
+            Grant::RefusedPlanMode => {
+                on_event(AgentEvent::ToolDenied {
+                    name: name.clone(),
+                    summary: format!("{} (plan mode)", request.summary),
+                });
+                // Worded so the model's next move is to finish planning, not
+                // to try a different tool that changes the same thing.
+                return (
+                    format!(
+                        "REFUSED: plan mode is on, so nothing may change yet. You tried to {}. Keep reading and investigating, then call `{}` with your plan and wait for the user to approve it. Do not attempt any other change until then.",
+                        request.summary,
+                        crate::permission::EXIT_PLAN_TOOL,
+                    ),
+                    true,
+                    false,
+                );
+            }
             Grant::MustAsk(req) => {
                 let decision = approver.ask(&req);
                 self.policy.record(&req, decision);
@@ -597,5 +614,26 @@ impl Completer for FailingCompleter {
                 body: "upstream down".into(),
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod plan_refusal_message_tests {
+    /// The refusal text is read by a model, so stray runs of whitespace are a
+    /// real defect, not cosmetics. `cargo fmt` once collapsed this string's
+    /// line continuations and left twenty-odd spaces mid-sentence; this
+    /// catches that happening again.
+    #[test]
+    fn the_refusal_text_has_no_runs_of_whitespace() {
+        let src = include_str!("agent.rs");
+        let line = src
+            .lines()
+            .find(|l| l.contains("REFUSED: plan mode is on"))
+            .expect("the refusal message should exist");
+        let body = line.trim_start();
+        assert!(
+            !body.contains("  "),
+            "double space in the refusal message: {body}"
+        );
     }
 }

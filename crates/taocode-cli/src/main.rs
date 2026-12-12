@@ -79,6 +79,14 @@ struct Cli {
     #[arg(long)]
     dangerously_skip_permissions: bool,
 
+    /// Start in plan mode: investigate and propose, change nothing.
+    ///
+    /// Reads, searches and git inspection work as usual. Every file change and
+    /// shell command is refused — including ones a saved rule would allow —
+    /// until the agent presents a plan and you approve it.
+    #[arg(long)]
+    plan: bool,
+
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -180,7 +188,15 @@ async fn run(cli: Cli) -> taocode_core::Result<()> {
     let price = model.price;
 
     let instructions = config::find_instructions(&project);
-    let prompt = config::system_prompt(config::BASE_SYSTEM_PROMPT, instructions.as_ref());
+    let plan_flag: taocode_core::PlanFlag =
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(cli.plan));
+
+    let mut prompt = config::system_prompt(config::BASE_SYSTEM_PROMPT, instructions.as_ref());
+    // Appended after the project's own instructions so a TAO.md cannot
+    // instruct its way out of the mode the user asked for.
+    if cli.plan {
+        prompt.push_str(taocode_core::PLAN_MODE_PROMPT);
+    }
 
     // Explicit 0 means "no ceiling", which is different from "not specified".
     let cap = match cli.cap {
@@ -191,7 +207,11 @@ async fn run(cli: Cli) -> taocode_core::Result<()> {
             .or(Some(taocode_core::DEFAULT_CAP_USD)),
     };
 
-    let mut policy = PermissionPolicy::new(settings.permissions.clone());
+    let mut policy =
+        PermissionPolicy::new(settings.permissions.clone()).with_plan_flag(plan_flag.clone());
+    if cli.plan {
+        announce_plan_mode(&style);
+    }
     if cli.dangerously_skip_permissions {
         warn_about_bypass(&style);
         policy.dangerously_bypass_all();
@@ -205,6 +225,7 @@ async fn run(cli: Cli) -> taocode_core::Result<()> {
         std::sync::Arc::new(std::sync::Mutex::new(0.0));
 
     let mut registry = taocode_core::ToolRegistry::builtin();
+    registry.add(Box::new(taocode_core::ExitPlanMode::new(plan_flag.clone())));
     registry.add(Box::new(taocode_core::tools::task::Task::new(
         client.clone(),
         &model_id,
@@ -752,6 +773,17 @@ fn print_rules(agent: &Agent<ChutesClient>, style: &Style) {
     }
 }
 
+/// Say what plan mode does before the first turn, not after a refusal.
+fn announce_plan_mode(style: &Style) {
+    println!(
+        "{}",
+        style.dim(
+            "Plan mode: reading and searching work as usual; every file change and shell \
+             command is refused until you approve a plan."
+        )
+    );
+}
+
 fn warn_about_bypass(style: &Style) {
     eprintln!(
         "{}",
@@ -1055,5 +1087,40 @@ mod tests {
             "{long}"
         );
         assert!(long.to_lowercase().contains("no free tier"));
+    }
+}
+
+#[cfg(test)]
+mod plan_flag_tests {
+    use super::*;
+
+    #[test]
+    fn plan_mode_is_off_unless_asked_for() {
+        assert!(!Cli::parse_from(["tao", "go"]).plan);
+    }
+
+    #[test]
+    fn the_plan_flag_is_accepted() {
+        assert!(Cli::parse_from(["tao", "--plan", "fix the bug"]).plan);
+    }
+
+    #[test]
+    fn plan_mode_and_the_bypass_can_both_be_asked_for() {
+        // They are not mutually exclusive at the CLI, and they must not be:
+        // plan mode wins in `PermissionPolicy::evaluate`, so the combination
+        // is safe, and rejecting it would only push a user into dropping the
+        // safer flag. A core test pins that ordering.
+        let cli = Cli::parse_from(["tao", "--plan", "--dangerously-skip-permissions", "go"]);
+        assert!(cli.plan && cli.dangerously_skip_permissions);
+    }
+
+    #[test]
+    fn the_plan_mode_prompt_tells_the_model_how_to_leave() {
+        // A mode the model cannot exit is a hang. The prompt must name the
+        // tool, and the tool's name must be the one the policy exempts.
+        assert!(
+            taocode_core::PLAN_MODE_PROMPT.contains(taocode_core::EXIT_PLAN_TOOL),
+            "the prompt must name the exit tool"
+        );
     }
 }

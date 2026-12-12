@@ -155,6 +155,11 @@ pub struct Session {
     /// What the session was built with. Turning the bypass on or off has to
     /// rebuild, because the policy is fixed when the agent is constructed.
     pub bypass: bool,
+    /// Whether the system prompt this session was built with carries the plan
+    /// mode instructions. The flag itself can change mid-turn; this records
+    /// what the prompt says, so the two can be compared.
+    built_planning: bool,
+    pub plan: taocode_core::PlanFlag,
     /// The on-disk record, written after every exchange.
     pub record: SessionRecord,
     /// Spend carried in from earlier runs of a resumed conversation.
@@ -176,6 +181,7 @@ impl Session {
         model_override: Option<&str>,
         cancel: Arc<AtomicBool>,
         bypass: bool,
+        plan: taocode_core::PlanFlag,
         resume: Option<SessionRecord>,
     ) -> Result<Self> {
         let key = taocode_core::secrets::resolve()?;
@@ -197,7 +203,13 @@ impl Session {
 
         let workspace = Workspace::new(root).map_err(|e| Error::Malformed(e.0))?;
         let instructions = config::find_instructions(root);
-        let prompt = config::system_prompt(config::BASE_SYSTEM_PROMPT, instructions.as_ref());
+        let planning = plan.load(Ordering::SeqCst);
+        let mut prompt = config::system_prompt(config::BASE_SYSTEM_PROMPT, instructions.as_ref());
+        // Appended last so it outranks anything a project's TAO.md says. A
+        // project cannot instruct its way out of the mode the user chose.
+        if planning {
+            prompt.push_str(taocode_core::PLAN_MODE_PROMPT);
+        }
 
         let completer = Cancellable {
             inner: client,
@@ -243,7 +255,15 @@ impl Session {
             })
             .collect();
 
-        let mut policy = PermissionPolicy::new(settings.permissions.clone());
+        // The one tool that ends plan mode. Always offered, because the model
+        // is told about the mode in the prompt and a tool that appears and
+        // disappears between turns reads as a bug to it.
+        registry.add(Box::new(taocode_core::ExitPlanMode::new(
+            std::sync::Arc::clone(&plan),
+        )));
+
+        let mut policy =
+            PermissionPolicy::new(settings.permissions.clone()).with_plan_flag(plan.clone());
         if bypass {
             policy.dangerously_bypass_all();
         }
@@ -280,6 +300,8 @@ impl Session {
             model,
             workspace: root.to_path_buf(),
             bypass,
+            built_planning: planning,
+            plan,
             record,
             carried_usd,
         })
@@ -291,6 +313,14 @@ impl Session {
             return true;
         }
         if self.bypass != bypass {
+            return true;
+        }
+        // The flag is shared and changes live, which the permission policy
+        // honours immediately. The *prompt* cannot change in place, so a
+        // session whose prompt no longer matches the mode is rebuilt before
+        // the next message — otherwise an agent that just left plan mode would
+        // keep reading "PLAN MODE IS ON" for the rest of the conversation.
+        if self.built_planning != self.plan.load(Ordering::SeqCst) {
             return true;
         }
         match model {
@@ -512,6 +542,8 @@ mod tests {
         // over after the user changed this would run under the policy they
         // just left, not the one on screen.
         let s = Session {
+            built_planning: false,
+            plan: std::sync::Arc::new(AtomicBool::new(false)),
             record: SessionRecord::new("test"),
             carried_usd: 0.0,
             mcp: taocode_core::McpHub::default(),
@@ -528,6 +560,8 @@ mod tests {
     #[test]
     fn a_session_is_stale_for_a_different_project() {
         let s = Session {
+            built_planning: false,
+            plan: std::sync::Arc::new(AtomicBool::new(false)),
             record: SessionRecord::new("test"),
             carried_usd: 0.0,
             mcp: taocode_core::McpHub::default(),
@@ -546,6 +580,8 @@ mod tests {
     #[test]
     fn a_partial_model_id_does_not_make_a_session_stale() {
         let s = Session {
+            built_planning: false,
+            plan: std::sync::Arc::new(AtomicBool::new(false)),
             record: SessionRecord::new("test"),
             carried_usd: 0.0,
             mcp: taocode_core::McpHub::default(),
@@ -628,9 +664,16 @@ mod tests {
         let before = std::fs::read_to_string(dir.join("tests/test_ledger.py")).unwrap();
 
         let cancel = Arc::new(AtomicBool::new(false));
-        let mut session = Session::build(&dir, None, cancel, false, None)
-            .await
-            .expect("the app must be able to build a session from a real project");
+        let mut session = Session::build(
+            &dir,
+            None,
+            cancel,
+            false,
+            std::sync::Arc::new(AtomicBool::new(false)),
+            None,
+        )
+        .await
+        .expect("the app must be able to build a session from a real project");
 
         // The glue under test: a model was resolved and the project's own
         // instructions were found and used.
@@ -686,7 +729,7 @@ mod tests {
     }
 
     /// The staleness tests need a `Session` but never touch its agent.
-    fn unreachable_agent() -> Agent<Cancellable<ChutesClient>> {
+    pub(super) fn unreachable_agent() -> Agent<Cancellable<ChutesClient>> {
         let client = ChutesClient::new("https://llm.chutes.ai/v1", "cpk_test_only_not_used")
             .expect("a well-formed https base url is accepted");
         let ws = Workspace::new(std::env::temp_dir()).expect("temp dir is a usable workspace");
@@ -703,6 +746,48 @@ mod tests {
                 output_per_mtok: 3.0,
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod plan_staleness_tests {
+    use super::tests::unreachable_agent;
+    use super::*;
+
+    fn session_with(plan_on: bool) -> Session {
+        Session {
+            built_planning: plan_on,
+            plan: std::sync::Arc::new(AtomicBool::new(plan_on)),
+            record: SessionRecord::new("test"),
+            carried_usd: 0.0,
+            mcp: taocode_core::McpHub::default(),
+            mcp_notes: Vec::new(),
+            model: "zai-org/GLM-5.3".into(),
+            workspace: PathBuf::from("/tmp/p"),
+            bypass: false,
+            agent: unreachable_agent(),
+        }
+    }
+
+    #[test]
+    fn leaving_plan_mode_makes_the_session_stale() {
+        // Without this the prompt would keep saying "PLAN MODE IS ON" for the
+        // rest of the conversation, after the user approved a plan.
+        let s = session_with(true);
+        assert!(!s.is_stale(Path::new("/tmp/p"), None, false));
+
+        s.plan.store(false, Ordering::SeqCst);
+        assert!(
+            s.is_stale(Path::new("/tmp/p"), None, false),
+            "the prompt no longer matches the mode"
+        );
+    }
+
+    #[test]
+    fn entering_plan_mode_makes_the_session_stale() {
+        let s = session_with(false);
+        s.plan.store(true, Ordering::SeqCst);
+        assert!(s.is_stale(Path::new("/tmp/p"), None, false));
     }
 }
 

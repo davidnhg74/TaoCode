@@ -115,6 +115,9 @@ impl Pending {
 pub struct AppState {
     /// Set when the user has turned off permission prompts for this run.
     pub bypass: AtomicBool,
+    /// Plan mode. Shared with the live session's permission policy and with
+    /// `exit_plan_mode`, so an approved plan ends the mode during the turn.
+    pub plan: taocode_core::PlanFlag,
     /// The project the agent acts on. `None` until the user picks one, and the
     /// app refuses to run without it rather than defaulting to somewhere
     /// surprising like `/` or the app bundle.
@@ -133,6 +136,7 @@ impl Default for AppState {
         Self {
             // Off at every launch, deliberately. See the field's docs.
             bypass: AtomicBool::new(false),
+            plan: std::sync::Arc::new(AtomicBool::new(false)),
             workspace: Mutex::new(None),
             pending: Arc::new(Pending::new()),
             cancel: Arc::new(AtomicBool::new(false)),

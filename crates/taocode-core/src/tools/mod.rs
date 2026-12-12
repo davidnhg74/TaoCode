@@ -25,6 +25,7 @@
 
 pub mod fs;
 pub mod git;
+pub mod plan;
 pub mod search;
 pub mod shell;
 pub mod task;

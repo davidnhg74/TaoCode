@@ -17,6 +17,7 @@ interface Props {
   onOpenSettings: () => void;
   onNewChat: () => void;
   onOpenHistory: () => void;
+  onTogglePlan: (on: boolean) => void;
   onSaveTranscript: () => void;
   /** False when there is nothing worth saving yet. */
   canSaveTranscript: boolean;
@@ -31,6 +32,7 @@ export function Sidebar({
   onOpenSettings,
   onNewChat,
   onOpenHistory,
+  onTogglePlan,
   onSaveTranscript,
   canSaveTranscript,
 }: Props) {
@@ -49,7 +51,19 @@ export function Sidebar({
       </div>
 
       <button className="picker" onClick={onPickFolder} disabled={busy}>
-        <span className="picker__label">Project</span>
+        <span className="picker__label">
+          Project
+          {settings.planMode && (
+            <span className="badge badge--plan" title="Plan mode: nothing will be changed">
+              PLAN
+            </span>
+          )}
+          {settings.bypassPermissions && (
+            <span className="badge badge--bypass" title="Permission prompts are off">
+              NO PROMPTS
+            </span>
+          )}
+        </span>
         <span className="picker__value">
           {folderName ?? "Choose a folder…"}
         </span>
@@ -104,6 +118,21 @@ export function Sidebar({
       <div className="sidebar__actions">
         <button className="btn btn--ghost btn--wide" onClick={onNewChat} disabled={busy}>
           New conversation
+        </button>
+        <button
+          className={
+            settings.planMode
+              ? "btn btn--wide btn--plan-on"
+              : "btn btn--ghost btn--wide"
+          }
+          onClick={() => onTogglePlan(!settings.planMode)}
+          title={
+            settings.planMode
+              ? "Plan mode is on. Click to turn it off."
+              : "Investigate and propose, without changing anything."
+          }
+        >
+          {settings.planMode ? "Plan mode: on" : "Plan mode: off"}
         </button>
         <button
           className="btn btn--ghost btn--wide"

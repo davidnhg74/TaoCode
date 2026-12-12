@@ -233,6 +233,23 @@ export default function App() {
     }
   }
 
+  const onTogglePlan = useCallback(
+    (on: boolean) => {
+      void ipc
+        .setPlan(on)
+        .then(setSettings)
+        .catch((e: unknown) => {
+          push({
+            id: nextId(),
+            role: "notice",
+            text: "Could not change plan mode: " + String(e),
+            tone: "error",
+          });
+        });
+    },
+    [push],
+  );
+
   const openHistory = useCallback(() => {
     void ipc
       .sessionsList()
@@ -342,6 +359,7 @@ export default function App() {
         onOpenSettings={() => setView("settings")}
         onNewChat={onNewChat}
         onOpenHistory={openHistory}
+        onTogglePlan={onTogglePlan}
         onSaveTranscript={onSaveTranscript}
         canSaveTranscript={entries.length > 0}
       />
@@ -363,6 +381,23 @@ export default function App() {
           />
         ) : (
           <>
+            {settings.planMode && (
+              <div className="plan-banner" role="status">
+                <span className="plan-banner__mark">◆</span>
+                <span>
+                  Plan mode. The agent reads and proposes; every file change and
+                  shell command is refused until you approve a plan.
+                </span>
+                <span className="bypass-banner__spacer" />
+                <button
+                  type="button"
+                  className="ghost ghost--sm"
+                  onClick={() => onTogglePlan(false)}
+                >
+                  Turn off
+                </button>
+              </div>
+            )}
             {settings.bypassPermissions && (
               <div className="bypass-banner" role="status">
                 <span className="bypass-banner__mark">!</span>
@@ -390,7 +425,12 @@ export default function App() {
                   A coding agent that runs on Chutes, with your own API key.
                 </p>
                 <ul className="welcome__list">
-                  {settings.bypassPermissions ? (
+                  {settings.planMode ? (
+                    <li>
+                      Plan mode is on. It reads and investigates, then proposes
+                      a plan. Nothing on disk changes until you approve one.
+                    </li>
+                  ) : settings.bypassPermissions ? (
                     <li>
                       Permission prompts are off for this session. It changes
                       files and runs commands without asking, and you will not

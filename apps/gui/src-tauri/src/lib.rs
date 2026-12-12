@@ -111,6 +111,7 @@ fn load_settings(state: &AppState, slot: &SessionSlot) -> GuiSettings {
         instructions,
         saved_rules,
         bypass_permissions: state.bypass.load(Ordering::SeqCst),
+        plan_mode: state.plan.load(Ordering::SeqCst),
     }
 }
 
@@ -268,7 +269,15 @@ async fn send(
     let session = match existing {
         Some(s) if !s.is_stale(&root, model.as_deref(), bypass) => s,
         _ => {
-            match Session::build(&root, model.as_deref(), state.cancel.clone(), bypass, None).await
+            match Session::build(
+                &root,
+                model.as_deref(),
+                state.cancel.clone(),
+                bypass,
+                std::sync::Arc::clone(&state.plan),
+                None,
+            )
+            .await
             {
                 Ok(s) => {
                     // Said once, when the session is built. Silence about a server
@@ -425,9 +434,16 @@ async fn session_resume(
     let entries = dto::entries_from_messages(&record.messages);
     let bypass = state.bypass.load(Ordering::SeqCst);
 
-    let session = Session::build(&root, None, state.cancel.clone(), bypass, Some(record))
-        .await
-        .map_err(to_msg)?;
+    let session = Session::build(
+        &root,
+        None,
+        state.cancel.clone(),
+        bypass,
+        std::sync::Arc::clone(&state.plan),
+        Some(record),
+    )
+    .await
+    .map_err(to_msg)?;
     let cost_usd = session.cost_usd();
     *slot.lock().expect("session lock poisoned") = Some(session);
 
@@ -471,6 +487,23 @@ fn session_delete(
         .collect())
 }
 
+/// Turns plan mode on or off.
+///
+/// Unlike the bypass, this takes effect immediately and mid-turn: the flag is
+/// shared with the live session's permission policy. Turning it **on** during
+/// a running turn is therefore allowed and is the useful direction — it stops
+/// an agent that is about to change something. The system prompt catches up
+/// when the session is rebuilt before the next message.
+#[tauri::command]
+fn set_plan(
+    state: State<'_, Arc<AppState>>,
+    slot: State<'_, SessionSlot>,
+    on: bool,
+) -> CmdResult<GuiSettings> {
+    state.plan.store(on, Ordering::SeqCst);
+    Ok(load_settings(&state, &slot))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -495,6 +528,7 @@ pub fn run() {
             session_cost,
             save_text,
             set_bypass,
+            set_plan,
             sessions_list,
             session_resume,
             session_delete,

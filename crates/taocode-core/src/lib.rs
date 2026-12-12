@@ -45,9 +45,12 @@ pub use errors::{Error, Result, ToolError};
 pub use http::{ChutesClient, Completion};
 pub use mcp::{McpHub, McpServer};
 pub use models::{Catalog, ModelInfo, Price};
-pub use permission::{Decision, Grant, PermissionPolicy, PermissionRequest, Risk, RuleSet};
+pub use permission::{
+    Decision, EXIT_PLAN_TOOL, Grant, PermissionPolicy, PermissionRequest, Risk, RuleSet,
+};
 pub use secrets::{KeySource, ResolvedKey};
 pub use session::{SessionRecord, SessionSummary};
+pub use tools::plan::{ExitPlanMode, PLAN_MODE_PROMPT, PlanFlag};
 pub use tools::{Tool, ToolRegistry};
 pub use wire::{Message, Role, ToolCall, ToolSpec, Usage};
 pub use workspace::Workspace;

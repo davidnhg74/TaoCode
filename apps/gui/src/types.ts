@@ -36,6 +36,8 @@ export interface GuiSettings {
   savedRules: number;
   /** Every permission prompt is being skipped for this session. */
   bypassPermissions: boolean;
+  /** Plan mode: the agent investigates and proposes, but changes nothing. */
+  planMode: boolean;
 }
 
 export interface ModelRow {

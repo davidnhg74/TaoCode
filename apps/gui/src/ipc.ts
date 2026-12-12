@@ -39,6 +39,9 @@ export const workspaceSet = (path: string) =>
 
 export const sessionReset = () => invoke<GuiSettings>("session_reset");
 
+/** Turns plan mode on or off. Takes effect immediately, mid-turn included. */
+export const setPlan = (on: boolean) => invoke<GuiSettings>("set_plan", { on });
+
 export const sessionsList = () => invoke<SessionRow[]>("sessions_list");
 
 /** Reopens a saved conversation. The system prompt is rebuilt, not restored. */

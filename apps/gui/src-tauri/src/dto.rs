@@ -53,6 +53,8 @@ pub struct GuiSettings {
     /// turns off the app's only safety mechanism should not be something the
     /// user can leave on months ago and forget about.
     pub bypass_permissions: bool,
+    /// Plan mode: the agent investigates and proposes, but changes nothing.
+    pub plan_mode: bool,
 }
 
 /// One row of the model picker.
@@ -271,6 +273,7 @@ mod tests {
     #[test]
     fn settings_serialise_as_camel_case_and_carry_no_key_field() {
         let s = GuiSettings {
+            plan_mode: false,
             bypass_permissions: false,
             base_url: "https://llm.chutes.ai/v1".into(),
             model: "zai-org/GLM-5.3".into(),

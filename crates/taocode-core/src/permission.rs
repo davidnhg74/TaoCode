@@ -28,6 +28,9 @@
 
 use std::collections::BTreeMap;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use serde::{Deserialize, Serialize};
 
 /// How dangerous a tool call is.
@@ -78,6 +81,12 @@ pub enum Decision {
     Deny,
 }
 
+/// The one tool allowed to reach the user while plan mode is on.
+///
+/// Plan mode refuses every change, and this is how plan mode ends — gating it
+/// behind itself would make the mode impossible to leave from inside the loop.
+pub const EXIT_PLAN_TOOL: &str = "exit_plan_mode";
+
 /// Why a call did not need to ask.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Grant {
@@ -87,6 +96,12 @@ pub enum Grant {
     Rule(String),
     /// The session is in bypass mode.
     Bypassed,
+    /// Plan mode is on, so nothing may change yet.
+    ///
+    /// Not a question for the user: the user already answered it by turning
+    /// plan mode on. The tool reports it to the model, which is expected to
+    /// finish planning and call `exit_plan_mode`.
+    RefusedPlanMode,
     /// Must ask the user.
     MustAsk(PermissionRequest),
 }
@@ -150,6 +165,12 @@ fn pattern_matches(pattern: &str, subject: &str) -> bool {
 pub struct PermissionPolicy {
     rules: RuleSet,
     bypass: bool,
+    /// Shared with the frontend and with `exit_plan_mode`, so the mode can be
+    /// turned off from the UI or ended by an approved plan **during** a turn.
+    /// A plain `bool` here would mean the agent kept refusing until it was
+    /// rebuilt, and an approved plan could not be acted on until the next
+    /// message.
+    plan: Option<Arc<AtomicBool>>,
 }
 
 impl PermissionPolicy {
@@ -157,7 +178,18 @@ impl PermissionPolicy {
         Self {
             rules,
             bypass: false,
+            plan: None,
         }
+    }
+
+    /// Share the plan-mode flag with this policy.
+    pub fn with_plan_flag(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.plan = Some(flag);
+        self
+    }
+
+    pub fn is_planning(&self) -> bool {
+        self.plan.as_ref().is_some_and(|f| f.load(Ordering::SeqCst))
     }
 
     /// Turn off every prompt for this session.
@@ -185,14 +217,27 @@ impl PermissionPolicy {
 
     /// Evaluate a request.
     ///
-    /// Order matters: auto-approval for reads is checked first because it is
-    /// unconditional, then saved rules, then bypass. Bypass is checked *last*
-    /// among the permissive paths so that the returned [`Grant`] names the most
-    /// specific reason — a UI showing "bypassed" when a real rule applied
-    /// would overstate how much the user has given up.
+    /// Order matters.
+    ///
+    /// Auto-approval for reads comes first because it is unconditional, and
+    /// because reading is the whole point of plan mode.
+    ///
+    /// **Plan mode is checked before saved rules and before bypass.** This is
+    /// the load-bearing line of the mode. Checked later, a saved
+    /// `bash: cargo test` rule would still run during planning, and a session
+    /// with the bypass on would show a "planning" badge while the agent
+    /// rewrote the project. A mode that the two permissive paths can defeat is
+    /// not a mode, it is decoration.
+    ///
+    /// Bypass stays last among the permissive paths so the returned [`Grant`]
+    /// names the most specific reason — a UI showing "bypassed" when a real
+    /// rule applied would overstate how much the user has given up.
     pub fn evaluate(&self, req: PermissionRequest) -> Grant {
         if req.risk.is_auto_approved() {
             return Grant::AutoApproved;
+        }
+        if self.is_planning() && req.tool != EXIT_PLAN_TOOL {
+            return Grant::RefusedPlanMode;
         }
         if let Some(pattern) = self.rules.matches(&req.tool, &req.subject) {
             return Grant::Rule(pattern.to_string());
@@ -394,5 +439,124 @@ mod tests {
             panic!("should have asked");
         };
         assert_eq!(req.detail.as_deref(), Some(cmd));
+    }
+}
+
+#[cfg(test)]
+mod plan_mode_tests {
+    use super::*;
+
+    fn req(tool: &str, risk: Risk, subject: &str) -> PermissionRequest {
+        PermissionRequest {
+            tool: tool.into(),
+            risk,
+            summary: format!("{tool} {subject}"),
+            detail: None,
+            subject: subject.into(),
+        }
+    }
+
+    fn planning() -> (PermissionPolicy, Arc<AtomicBool>) {
+        let flag = Arc::new(AtomicBool::new(true));
+        (
+            PermissionPolicy::new(RuleSet::new()).with_plan_flag(flag.clone()),
+            flag,
+        )
+    }
+
+    #[test]
+    fn reading_still_works_while_planning() {
+        // The point of the mode. A plan written without reading is guesswork.
+        let (p, _) = planning();
+        assert_eq!(
+            p.evaluate(req("read_file", Risk::Read, "src/a.rs")),
+            Grant::AutoApproved
+        );
+    }
+
+    #[test]
+    fn changes_are_refused_without_asking_the_user() {
+        // Not a prompt: the user already answered by turning the mode on.
+        let (p, _) = planning();
+        for r in [Risk::Write, Risk::Execute] {
+            assert_eq!(
+                p.evaluate(req("write_file", r, "src/a.rs")),
+                Grant::RefusedPlanMode
+            );
+        }
+    }
+
+    #[test]
+    fn a_saved_rule_does_not_defeat_plan_mode() {
+        // The failure this guards: a user who once chose "always allow" for
+        // `cargo test` turns on plan mode, and the agent runs it anyway.
+        let mut rules = RuleSet::new();
+        rules.allow("bash", "cargo test");
+        let flag = Arc::new(AtomicBool::new(true));
+        let p = PermissionPolicy::new(rules).with_plan_flag(flag);
+
+        assert_eq!(
+            p.evaluate(req("bash", Risk::Execute, "cargo test")),
+            Grant::RefusedPlanMode
+        );
+    }
+
+    #[test]
+    fn the_bypass_does_not_defeat_plan_mode() {
+        // The worse failure: a "planning" badge on screen while the agent
+        // rewrites the project, because prompts were off.
+        let flag = Arc::new(AtomicBool::new(true));
+        let mut p = PermissionPolicy::new(RuleSet::new()).with_plan_flag(flag);
+        p.dangerously_bypass_all();
+
+        assert_eq!(
+            p.evaluate(req("write_file", Risk::Write, "src/a.rs")),
+            Grant::RefusedPlanMode
+        );
+    }
+
+    #[test]
+    fn leaving_plan_mode_is_the_one_thing_that_still_reaches_the_user() {
+        // Gating this behind plan mode would make the mode impossible to
+        // leave from inside the loop.
+        let (p, _) = planning();
+        assert!(matches!(
+            p.evaluate(req(EXIT_PLAN_TOOL, Risk::Write, "exit plan mode")),
+            Grant::MustAsk(_)
+        ));
+    }
+
+    #[test]
+    fn clearing_the_flag_restores_normal_behaviour_without_rebuilding() {
+        // The flag is shared so an approved plan takes effect in the same
+        // turn, rather than at the next message.
+        let (p, flag) = planning();
+        assert_eq!(
+            p.evaluate(req("write_file", Risk::Write, "a.rs")),
+            Grant::RefusedPlanMode
+        );
+
+        flag.store(false, Ordering::SeqCst);
+        assert!(matches!(
+            p.evaluate(req("write_file", Risk::Write, "a.rs")),
+            Grant::MustAsk(_)
+        ));
+        assert!(!p.is_planning());
+    }
+
+    #[test]
+    fn the_plan_mode_prompt_names_the_tool_that_ends_it() {
+        // A mode the model cannot leave is a hang.
+        assert!(crate::tools::plan::PLAN_MODE_PROMPT.contains(EXIT_PLAN_TOOL));
+    }
+
+    #[test]
+    fn a_policy_with_no_flag_is_not_planning() {
+        let p = PermissionPolicy::new(RuleSet::new());
+        assert!(!p.is_planning());
+        assert!(matches!(
+            p.evaluate(req("write_file", Risk::Write, "a.rs")),
+            Grant::MustAsk(_)
+        ));
     }
 }

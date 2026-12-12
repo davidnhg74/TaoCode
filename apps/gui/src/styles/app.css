@@ -1170,3 +1170,57 @@ body {
   color: var(--danger);
   font-size: var(--text-xs);
 }
+
+/* ---------- mode badges and banners ---------- */
+
+.badge {
+  display: inline-block;
+  margin-left: var(--space-2);
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-control);
+  font-size: var(--text-xs);
+  letter-spacing: 0.08em;
+  line-height: var(--leading-xs);
+  vertical-align: middle;
+}
+
+.badge--plan {
+  color: var(--plan);
+  background: var(--plan-wash);
+  border: var(--border-width) solid var(--plan-dim);
+}
+
+.badge--bypass {
+  color: var(--danger);
+  background: var(--danger-wash);
+  border: var(--border-width) solid var(--danger);
+}
+
+/* The sidebar toggle reads as pressed while the mode is on, so the state is
+   legible without reading the label. */
+.btn--plan-on {
+  color: var(--plan);
+  background: var(--plan-wash);
+  border-color: var(--plan-dim);
+}
+
+.btn--plan-on:hover:not(:disabled) {
+  background: var(--plan-wash);
+  border-color: var(--plan);
+}
+
+.plan-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-5);
+  background: var(--plan-wash);
+  border-bottom: var(--border-width) solid var(--plan-dim);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.plan-banner__mark {
+  color: var(--plan);
+  flex: none;
+}

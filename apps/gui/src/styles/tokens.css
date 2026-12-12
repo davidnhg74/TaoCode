@@ -94,6 +94,13 @@
 
   --danger: #f87171;
   --danger-wash: rgb(248 113 113 / 0.12);
+  /* Plan mode. Deliberately neither the accent green ("go") nor the danger
+     red ("unsafe"): plan mode is the restrained state, and colouring it as a
+     warning would tell the user the wrong thing about which mode is safer. */
+  --plan: #93c5fd;
+  --plan-wash: rgb(147 197 253 / 0.12);
+  --plan-dim: #3b6ea5;
+
   --warning: #fbbf24;
   --warning-wash: rgb(251 191 36 / 0.12);
   --success: #6ee7b7;
