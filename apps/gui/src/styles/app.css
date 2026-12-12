@@ -167,8 +167,18 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  /* rtl so the ellipsis eats the *start* of a long path and the folder you
+     are actually in stays visible. */
   direction: rtl;
   text-align: left;
+}
+
+/* The path text itself is left-to-right. Without this isolate the rtl above
+   reorders a leading "/" to the visual end, so /Users/me/x renders as
+   Users/me/x/ — an absolute path shown without its root. */
+.picker__path > bdi {
+  direction: ltr;
+  unicode-bidi: isolate;
 }
 
 /* ---------------- cost meter ---------------- */

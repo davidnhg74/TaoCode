@@ -48,7 +48,7 @@ export function Sidebar({
         </span>
         {settings.workspace && (
           <span className="picker__path" title={settings.workspace}>
-            {settings.workspace}
+            <bdi>{settings.workspace}</bdi>
           </span>
         )}
       </button>
