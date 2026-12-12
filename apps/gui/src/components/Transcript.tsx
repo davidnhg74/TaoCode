@@ -65,25 +65,49 @@ export function Transcript({
 }) {
   const end = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
-  const [pinned, setPinned] = useState(true);
+  // Refs, not state: these change on every scroll event and nothing renders
+  // from them, so state here would be re-rendering the whole transcript
+  // during streaming for no visible effect.
+  const pinned = useRef(true);
+  /** The scrollTop auto-follow last set, so its own event can be ignored. */
+  const lastAuto = useRef(-1);
 
   // Follow the output, but stop following the moment the user scrolls up to
   // read something. Yanking someone back to the bottom mid-read is the most
   // irritating thing a streaming view can do.
+  //
+  // The subtlety that made this wrong before: a `scroll` event does not say
+  // who caused it. Auto-follow fires one too, and it arrives a frame later —
+  // by which time more text has arrived and `scrollHeight` has grown, so the
+  // "am I at the bottom" test fails and following switches itself off for the
+  // rest of the turn. Comparing against the position we last set tells our
+  // own scroll from a real one, and unlike watching `wheel` it also covers
+  // dragging the scrollbar.
   useEffect(() => {
     const el = scroller.current;
     if (!el) return;
     const onScroll = () => {
-      const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
-      setPinned(atBottom);
+      if (Math.abs(el.scrollTop - lastAuto.current) < 2) return;
+      pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
     };
     el.addEventListener("scroll", onScroll, { passive: true });
     return () => el.removeEventListener("scroll", onScroll);
   }, []);
 
+  // Scrolls this container and nothing else.
+  //
+  // `scrollIntoView` was wrong here: it scrolls *every* ancestor scroll
+  // container, so once anything above this was scrollable, each streamed
+  // chunk dragged the whole window and took the sidebar with it. Setting
+  // scrollTop cannot reach outside this element.
   useEffect(() => {
-    if (pinned) end.current?.scrollIntoView({ block: "end" });
-  }, [entries, pinned]);
+    if (!pinned.current) return;
+    const el = scroller.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    // The browser clamps this, so read it back rather than assuming.
+    lastAuto.current = el.scrollTop;
+  }, [entries]);
 
   return (
     <div className="transcript" ref={scroller}>

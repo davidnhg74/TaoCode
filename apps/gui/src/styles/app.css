@@ -17,6 +17,11 @@ body,
 #root {
   height: 100%;
   margin: 0;
+  /* The document itself must never scroll. This is an app window, not a
+     page: the transcript scrolls, the sidebar scrolls, the frame does not.
+     Without this, content taller than the viewport scrolls the whole window
+     and drags the sidebar out of view. */
+  overflow: hidden;
 }
 
 body {
@@ -48,6 +53,9 @@ body {
   display: grid;
   grid-template-columns: var(--sidebar-w) 1fr;
   height: 100%;
+  /* Grid items default to min-height: auto, which refuses to shrink below
+     their content. Without this the rows grow instead of scrolling. */
+  min-height: 0;
 }
 
 .boot {
@@ -74,6 +82,11 @@ body {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
+  /* A sidebar taller than the window scrolls itself rather than the page.
+     It grew when the transcript actions were added, and on a short window
+     that was enough to push the buttons off the bottom. */
+  min-height: 0;
+  overflow-y: auto;
   padding: var(--space-4);
   /* Room for the traffic lights, since the title bar is an overlay. */
   padding-top: var(--space-7);
@@ -255,6 +268,10 @@ body {
   flex-direction: column;
   min-width: 0;
   height: 100%;
+  /* Load-bearing. A flex item will not shrink below its content size without
+     it, so `overflow-y: auto` on .transcript below never takes effect and the
+     document scrolls instead of the transcript. */
+  min-height: 0;
   background: var(--surface-sunken);
 }
 
@@ -288,7 +305,11 @@ body {
 
 .transcript {
   flex: 1;
+  /* Same reason as .main: without this the flex item grows to fit its
+     content and this overflow rule does nothing. */
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: var(--space-4) var(--page-pad);
 }
 .transcript__inner {
