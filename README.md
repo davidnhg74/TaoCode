@@ -28,13 +28,13 @@ Chutes API key and pay for your own inference.
 |---|---|---|
 | 0 | Agentic viability gate — do Chutes models drive a real tool loop? | **done** — passed 3/3 |
 | 1 | `taocode-core`: Chutes client, streaming, agent loop, cost accounting | **done** |
-| 2 | Tools (`read_file`, `list_dir`, `glob`, `grep`, `edit_file`, `write_file`, `bash`) and permissions | **done** |
+| 2 | Tools and the permission system | **done** |
 | 3 | `tao` CLI — interactive and one-shot | **done** |
 | 4 | Tauri desktop app — chat, diff approval, model picker, cost meter | **done** |
-| 5 | Git & diff review, session resume | partial — `TAO.md` and settings done |
-| 6 | MCP client and subagents | not started |
+| 5 | Git tools, diff review, session resume | **done** |
+| 6 | MCP client and subagents | not started — [tool-count risk now measured](docs/model-eval.md#5-does-a-large-tool-list-break-tool-selection) |
 
-235 tests pass offline with no API key. Nine more run against the live API when
+278 tests pass offline with no API key. Nine more run against the live API when
 `CHUTES_API_KEY` is set, including end-to-end acceptance tests — one per frontend — in
 which the agent fixes a real failing test suite.
 
@@ -44,10 +44,46 @@ the defect is an off-by-one two files away. The agent has to run the suite, read
 traceback, follow the call chain, and make an exact edit. Latest run: fixed in 7 turns for
 $0.0066 with an 82% cache hit rate, without touching the tests.
 
+### The tools it has
+
+| Tool | Approval |
+|---|---|
+| `read_file`, `list_dir`, `glob`, `grep` | automatic |
+| `git_status`, `git_diff`, `git_log` | automatic |
+| `edit_file`, `write_file` | asks, showing the exact diff |
+| `git_commit` | asks, showing the message and the exact file list |
+| `bash` | asks, showing the exact command |
+
+There is deliberately **no tool for `git reset`, `checkout`, `clean`, `rebase` or
+`push`**. Those are reachable through `bash`, where you see the literal command and
+have to approve it. A named, schema-described `git_reset` would make destroying
+uncommitted work as cheap for the model as reading a file, and it would reach for it.
+
+### Resuming
+
+Conversations are saved to `.tao/sessions/` after every exchange — including one that
+failed on the network or stopped on the spend cap, which is exactly when you want it.
+
+```sh
+tao sessions                 # what can be resumed, newest first
+tao -c                       # resume the most recent
+tao -c "now update the docs"  # resume and continue in one command
+tao --resume <id>            # resume a specific one
+```
+
+Those files contain the conversation, which includes excerpts of whatever the agent
+read: source, config, command output. They are a local cache, not something to commit,
+so Tao Code writes a `.tao/.gitignore` excluding them the first time it saves one. An
+existing `.gitignore` is never modified.
+
+The stored system prompt is **not** replayed on resume. It is rebuilt from your current
+`TAO.md` and this build's base rules, so a project whose instructions changed — or a Tao
+Code that gained a safety rule — does not keep running under the old ones.
+
 ### What is not done
 
-**No MCP, no subagents** (Phase 6), and **no git tooling or session resume** (Phase 5).
-The desktop app has no terminal pane — that was deliberately cut from v0.1.
+**No MCP, no subagents** (Phase 6). The desktop app has no terminal pane — that was
+deliberately cut from v0.1.
 
 The `.dmg` is not built here: `bundle_dmg.sh` drives Finder through AppleScript, which
 needs Automation permission that a terminal session does not have by default. The `.app`

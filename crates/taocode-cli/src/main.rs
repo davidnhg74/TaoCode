@@ -14,6 +14,7 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 use taocode_core::agent::{Agent, ApproveAllDangerously};
+use taocode_core::session::{self, SessionRecord};
 use taocode_core::{
     API_KEY_ENV, ChutesClient, CostTracker, DEFAULT_MODEL, PermissionPolicy, Settings, Workspace,
     config, secrets,
@@ -62,6 +63,14 @@ struct Cli {
     #[arg(long)]
     reasoning: bool,
 
+    /// Resume the most recent conversation in this project.
+    #[arg(long, short = 'c')]
+    continue_session: bool,
+
+    /// Resume a specific conversation. See `tao sessions` for ids.
+    #[arg(long, value_name = "ID", conflicts_with = "continue_session")]
+    resume: Option<String>,
+
     /// Skip every permission prompt for this session.
     ///
     /// This lets the agent write files and run shell commands with no
@@ -87,6 +96,8 @@ enum Command {
     },
     /// Show what Tao Code would use: key, model, project, instructions.
     Status,
+    /// List saved conversations in this project.
+    Sessions,
 }
 
 #[derive(Subcommand)]
@@ -125,6 +136,7 @@ async fn run(cli: Cli) -> taocode_core::Result<()> {
         Some(Command::Auth { action }) => return auth(action, &style),
         Some(Command::Models { query }) => return models(query.as_deref(), &style).await,
         Some(Command::Status) => return status(&cli, &style).await,
+        Some(Command::Sessions) => return sessions(&cli, &style),
         None => {}
     }
 
@@ -192,6 +204,59 @@ async fn run(cli: Cli) -> taocode_core::Result<()> {
         println!("{}", style.dim(&note));
     }
 
+    // Resume before the first turn, so history is in place for it.
+    let mut session = match (cli.resume.as_deref(), cli.continue_session) {
+        (Some(id), _) => Some(SessionRecord::load(&project, id)?),
+        (None, true) => match session::latest(&project) {
+            Some(r) => Some(r),
+            None => {
+                return Err(taocode_core::Error::Endpoint(
+                    "no saved conversation in this project yet".into(),
+                ));
+            }
+        },
+        _ => None,
+    };
+
+    let mut state = match session.take() {
+        Some(record) => {
+            println!(
+                "{}",
+                style.dim(&format!(
+                    "resumed {} · {} exchange{} · ${:.4} so far",
+                    if record.label.is_empty() {
+                        record.id.clone()
+                    } else {
+                        record.label.clone()
+                    },
+                    record.user_turns(),
+                    if record.user_turns() == 1 { "" } else { "s" },
+                    record.cost_usd
+                ))
+            );
+            if record.model != model_id {
+                // The price table and the context window differ, and the user
+                // should know the conversation is continuing on another model.
+                println!(
+                    "{}",
+                    style.yellow(&format!(
+                        "this conversation was started on {} and is continuing on {model_id}",
+                        record.model
+                    ))
+                );
+            }
+            agent = agent.with_history(record.messages.clone());
+            SessionState {
+                carried_usd: record.cost_usd,
+                record,
+            }
+        }
+        None => SessionState {
+            carried_usd: 0.0,
+            record: SessionRecord::new(&model_id),
+        },
+    };
+
     let mut renderer = Renderer::new(Style::detect(), cli.reasoning);
     let mut approver: Box<dyn taocode_core::agent::Approver> = if cli.dangerously_skip_permissions {
         Box::new(ApproveAllDangerously)
@@ -206,6 +271,7 @@ async fn run(cli: Cli) -> taocode_core::Result<()> {
             approver.as_mut(),
             &mut renderer,
             &project,
+            &mut state,
         )
         .await?;
         return Ok(());
@@ -223,8 +289,21 @@ async fn run(cli: Cli) -> taocode_core::Result<()> {
         &mut renderer,
         &project,
         &style,
+        &mut state,
     )
     .await
+}
+
+/// A conversation on disk, plus what it had already cost before this process.
+///
+/// The cost is tracked separately because [`CostTracker`] is a *session*
+/// ceiling for this process. Carrying a previous total into it would mean a
+/// resumed task started already over its cap; ignoring it entirely would hide
+/// what the task has really cost. So the cap applies to this run and the
+/// stored figure is the running total across resumes.
+struct SessionState {
+    record: SessionRecord,
+    carried_usd: f64,
 }
 
 /// One request, start to finish.
@@ -234,10 +313,19 @@ async fn turn(
     approver: &mut dyn taocode_core::agent::Approver,
     renderer: &mut Renderer,
     project: &std::path::Path,
+    state: &mut SessionState,
 ) -> taocode_core::Result<()> {
-    let outcome = agent
+    let result = agent
         .run(input, approver, &mut |e| renderer.handle(&e))
-        .await?;
+        .await;
+
+    // Saved whether or not the turn succeeded. A request that failed on the
+    // network, or stopped on the spend cap, is exactly the one a user wants to
+    // resume — discarding the history there would be the worst moment to do
+    // it.
+    save_session(agent, project, state, renderer);
+
+    let outcome = result?;
     println!("{}", renderer.cost_summary(agent.cost()));
 
     // Persist any rules the user chose to save. Written to .tao/, never to
@@ -245,6 +333,82 @@ async fn turn(
     persist_rules(agent, project, renderer);
 
     let _ = outcome;
+    Ok(())
+}
+
+/// Write the conversation to `.tao/sessions/`.
+///
+/// Reported but not fatal: the work is done and the user is looking at it.
+/// Failing the command because a cache write failed would be worse than the
+/// lost cache.
+fn save_session(
+    agent: &Agent<ChutesClient>,
+    project: &std::path::Path,
+    state: &mut SessionState,
+    renderer: &Renderer,
+) {
+    let total = state.carried_usd + agent.cost().spent_usd();
+    state.record.update(agent.messages(), total);
+    if let Err(e) = state.record.save(project) {
+        eprintln!(
+            "{}",
+            renderer
+                .style
+                .yellow(&format!("could not save the conversation: {e}"))
+        );
+    }
+}
+
+/// `tao sessions` — what can be resumed in this project.
+fn sessions(cli: &Cli, style: &Style) -> taocode_core::Result<()> {
+    let project = project_root(cli)?;
+    let all = session::list(&project);
+    if all.is_empty() {
+        println!(
+            "{}",
+            style.dim("no saved conversations in this project yet")
+        );
+        return Ok(());
+    }
+
+    println!(
+        "{}",
+        style.dim(&format!(
+            "{} conversation{} in {}",
+            all.len(),
+            if all.len() == 1 { "" } else { "s" },
+            project.display()
+        ))
+    );
+    for s in &all {
+        println!(
+            "\n{}  {}",
+            style.cyan(&s.id),
+            style.dim(&session::relative_age(s.updated_unix))
+        );
+        println!(
+            "  {}",
+            if s.label.is_empty() {
+                "(no prompt recorded)".to_string()
+            } else {
+                s.label.clone()
+            }
+        );
+        println!(
+            "  {}",
+            style.dim(&format!(
+                "{} exchange{} · ${:.4} · {}",
+                s.user_turns,
+                if s.user_turns == 1 { "" } else { "s" },
+                s.cost_usd,
+                s.model
+            ))
+        );
+    }
+    println!(
+        "\n{}",
+        style.dim("resume the newest with `tao -c`, or a specific one with `tao --resume <ID>`")
+    );
     Ok(())
 }
 
@@ -278,6 +442,7 @@ async fn interactive(
     renderer: &mut Renderer,
     project: &std::path::Path,
     style: &Style,
+    state: &mut SessionState,
 ) -> taocode_core::Result<()> {
     if !std::io::stdin().is_terminal() {
         return Err(taocode_core::Error::Endpoint(
@@ -313,6 +478,7 @@ async fn interactive(
                 "help" => print_help(style),
                 "cost" => println!("{}", renderer.cost_summary(agent.cost())),
                 "rules" => print_rules(agent, style),
+                "session" => print_session(state, project, style),
                 other => {
                     println!(
                         "{}",
@@ -323,7 +489,7 @@ async fn interactive(
             continue;
         }
 
-        if let Err(e) = turn(agent, input, approver, renderer, project).await {
+        if let Err(e) = turn(agent, input, approver, renderer, project, state).await {
             // A failed request should not end the session: the user may want
             // to retry, or ask something else.
             eprintln!("{}", style.red(&format!("error: {e}")));
@@ -336,10 +502,36 @@ async fn interactive(
 
 fn print_help(style: &Style) {
     println!("{}", style.bold("commands"));
-    println!("  /cost    spend so far this session");
-    println!("  /rules   permission rules saved for this project");
-    println!("  /help    this list");
-    println!("  /exit    leave (or Ctrl-D)");
+    println!("  /cost     spend so far this session");
+    println!("  /rules    permission rules saved for this project");
+    println!("  /session  where this conversation is saved, and its total cost");
+    println!("  /help     this list");
+    println!("  /exit     leave (or Ctrl-D)");
+    println!();
+    println!(
+        "{}",
+        style.dim("resume later with `tao -c`; list conversations with `tao sessions`")
+    );
+}
+
+/// Where this conversation lives, so a user can resume it or delete it.
+fn print_session(state: &SessionState, project: &std::path::Path, style: &Style) {
+    println!("{}", style.bold("this conversation"));
+    println!("  id     {}", state.record.id);
+    println!("  file   {}", state.record.path(project).display());
+    println!("  turns  {}", state.record.user_turns());
+    if state.carried_usd > 0.0 {
+        println!(
+            "  cost   ${:.4} total, ${:.4} before this run",
+            state.record.cost_usd, state.carried_usd
+        );
+    } else {
+        println!("  cost   ${:.4}", state.record.cost_usd);
+    }
+    println!(
+        "{}",
+        style.dim("  resume it later with `tao --resume <id>`")
+    );
 }
 
 fn print_rules(agent: &Agent<ChutesClient>, style: &Style) {
@@ -537,6 +729,50 @@ async fn status(cli: &Cli, style: &Style) -> taocode_core::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn resume_and_continue_cannot_be_used_together() {
+        // They name different conversations; honouring both is impossible and
+        // silently preferring one would resume the wrong work.
+        let r = Cli::try_parse_from(["tao", "-c", "--resume", "123-000001"]);
+        assert!(r.is_err(), "clap must refuse both at once");
+    }
+
+    #[test]
+    fn continue_has_a_short_flag_because_it_is_the_common_case() {
+        let cli = Cli::try_parse_from(["tao", "-c"]).unwrap();
+        assert!(cli.continue_session);
+        assert!(cli.resume.is_none());
+    }
+
+    #[test]
+    fn resume_takes_an_id() {
+        let cli = Cli::try_parse_from(["tao", "--resume", "1765557000-123456"]).unwrap();
+        assert_eq!(cli.resume.as_deref(), Some("1765557000-123456"));
+        assert!(!cli.continue_session);
+    }
+
+    #[test]
+    fn a_prompt_can_be_combined_with_resuming() {
+        // `tao -c "now also update the docs"` is the natural way to continue a
+        // task without entering the REPL.
+        let cli = Cli::try_parse_from(["tao", "-c", "now also update the docs"]).unwrap();
+        assert!(cli.continue_session);
+        assert_eq!(cli.prompt.as_deref(), Some("now also update the docs"));
+    }
+
+    #[test]
+    fn sessions_is_a_subcommand() {
+        let cli = Cli::try_parse_from(["tao", "sessions"]).unwrap();
+        assert!(matches!(cli.command, Some(Command::Sessions)));
+    }
+
+    #[test]
+    fn the_help_text_points_at_resuming() {
+        let help = Cli::command().render_long_help().to_string();
+        assert!(help.contains("--resume"), "{help}");
+        assert!(help.contains("Resume the most recent"), "{help}");
+    }
+
     use super::*;
     use clap::CommandFactory;
 

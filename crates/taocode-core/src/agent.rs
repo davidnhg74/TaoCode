@@ -40,7 +40,7 @@ use crate::http::Completion;
 use crate::models::Price;
 use crate::permission::{Decision, Grant, PermissionPolicy, PermissionRequest};
 use crate::tools::ToolRegistry;
-use crate::wire::{ChatRequest, Message, ToolCall};
+use crate::wire::{ChatRequest, Message, Role, ToolCall};
 use crate::workspace::Workspace;
 
 /// Default ceiling on loop iterations for one user request.
@@ -227,6 +227,19 @@ impl<C: Completer> Agent<C> {
 
     pub fn with_system_prompt(mut self, prompt: impl Into<String>) -> Self {
         self.messages.insert(0, Message::system(prompt));
+        self
+    }
+
+    /// Restores a previously saved conversation.
+    ///
+    /// Any system message in `history` is dropped: the current one, built from
+    /// the current `TAO.md` and this build's base rules, is already in place
+    /// and must not be replaced by a stored copy. Call this **after**
+    /// [`with_system_prompt`](Agent::with_system_prompt), which inserts at
+    /// index 0.
+    pub fn with_history(mut self, history: Vec<Message>) -> Self {
+        self.messages
+            .extend(history.into_iter().filter(|m| m.role != Role::System));
         self
     }
 

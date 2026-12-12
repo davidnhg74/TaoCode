@@ -24,6 +24,7 @@
 //! display one. Every tool truncates and says so.
 
 pub mod fs;
+pub mod git;
 pub mod search;
 pub mod shell;
 
@@ -105,8 +106,12 @@ impl ToolRegistry {
                 Box::new(fs::ListDir),
                 Box::new(search::Glob),
                 Box::new(search::Grep),
+                Box::new(git::GitStatus),
+                Box::new(git::GitDiff),
+                Box::new(git::GitLog),
                 Box::new(fs::EditFile),
                 Box::new(fs::WriteFile),
+                Box::new(git::GitCommit),
                 Box::new(shell::Bash),
             ],
         }
@@ -301,6 +306,10 @@ mod tests {
             vec![
                 "bash",
                 "edit_file",
+                "git_commit",
+                "git_diff",
+                "git_log",
+                "git_status",
                 "glob",
                 "grep",
                 "list_dir",
@@ -317,6 +326,28 @@ mod tests {
         let names = r.names();
         assert_eq!(names[0], "read_file");
         assert_eq!(*names.last().unwrap(), "bash");
+    }
+
+    #[test]
+    fn no_writing_tool_is_offered_before_every_reading_one() {
+        // The ordering above is a property, not a coincidence of two
+        // endpoints: adding a tool in the wrong place should fail here.
+        let r = ToolRegistry::builtin();
+        let first_write = r
+            .tools
+            .iter()
+            .position(|t| !t.risk().is_auto_approved())
+            .expect("there is at least one writing tool");
+        let last_read = r
+            .tools
+            .iter()
+            .rposition(|t| t.risk().is_auto_approved())
+            .expect("there is at least one reading tool");
+        assert!(
+            last_read < first_write,
+            "reading tools must all come before writing ones; got {:?}",
+            r.names()
+        );
     }
 
     #[test]
@@ -340,7 +371,7 @@ mod tests {
     #[test]
     fn specs_are_well_formed_for_the_wire() {
         let specs = ToolRegistry::builtin().specs();
-        assert_eq!(specs.len(), 7);
+        assert_eq!(specs.len(), 11);
         let json = serde_json::to_value(&specs).unwrap();
         for s in json.as_array().unwrap() {
             assert_eq!(s["type"], "function");

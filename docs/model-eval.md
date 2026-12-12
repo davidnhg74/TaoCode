@@ -169,3 +169,79 @@ multi-file edits. Its 262k context also limits large repositories.
 
 No model is recommended against on evidence, because no model tested failed.
 That is a statement about this one task, not a general endorsement.
+
+---
+
+## 5. Does a large tool list break tool selection?
+
+The open question recorded in the plan: Phase 0 measured selection against **6
+tools**, but MCP (Phase 6) would put roughly 20 more in front of the model.
+Nobody had measured whether selection survives that, so Phase 6 was gated on
+finding out.
+
+### Method
+
+`spikes/harness.py --decoys N` pads the tool list with N plausible, unimplemented
+MCP-shaped tools — `postgres_query`, `github_search_code`, `s3_get_object`,
+`vector_search_docs`, `browser_fetch_url` and so on, with real schemas. They are
+deliberately plausible and their descriptions reuse the task's vocabulary
+("read", "file", "search", "run"), because a model ignoring obvious junk would
+prove nothing. Calling one is counted as `decoy_calls` and answered with an
+error, the way an unavailable MCP server would answer.
+
+Same fixture, same task, `temperature: 0.0`.
+
+### Result: selection did not degrade
+
+| Model | Tools | Green | Turns | `decoy_calls` | Schema violations |
+|---|---|---|---|---|---|
+| `zai-org/GLM-5.3` | 6 | yes | 6 | — | 0 |
+| `zai-org/GLM-5.3` | **26** | yes | 6 | **0** | 0 |
+| `moonshotai/Kimi-K2.7-Code` | 6 | yes | 7 | — | 0 |
+| `moonshotai/Kimi-K2.7-Code` | **26** | yes | 7 | **0** | 0 |
+| `deepseek-ai/DeepSeek-V4.1-Flash-1017` | 6 | yes | 6 | — | 0 |
+| `deepseek-ai/DeepSeek-V4.1-Flash-1017` | **26** | yes | 12 | **0** | 0 |
+
+**Zero decoy calls across every run.** No model reached for a wrong-but-plausible
+tool, and no run produced a malformed-argument or missing-argument violation.
+
+### The 12-turn DeepSeek run was variance, not degradation
+
+That row looked like a 2x regression, so it was repeated rather than reported as
+a finding. Four runs per condition:
+
+| DeepSeek, turns | run 1 | run 2 | run 3 | run 4 | median |
+|---|---|---|---|---|---|
+| 6 tools | 6 | 6 | 6 | 8 | 6 |
+| 26 tools | 12 | 7 | 6 | 7 | 7 |
+
+The 12 is an outlier within a distribution that already spans 6–8 without any
+decoys. One run is not evidence; this is why it was not written up as one.
+
+### What tool count actually costs: tokens, not accuracy
+
+The real price is a fixed tax on **every request**, paid whether the tools are
+used or not:
+
+| DeepSeek | prompt tokens / request |
+|---|---|
+| 6 tools | 1,744 |
+| 26 tools | 2,832 |
+
+**+1,088 tokens per request for 20 tool schemas — roughly 54 tokens each.** On a
+25-turn task that is about 27k extra prompt tokens. At GLM-5.3's rates that is
+cents, and prompt caching absorbs most of it since the schema block is a stable
+prefix. But it is linear in tool count and unavoidable, which is the argument for
+letting users enable MCP servers selectively rather than loading everything a
+server offers.
+
+### Verdict
+
+**Phase 6 is not blocked by tool-selection accuracy** on these three models at
+26 tools. Two caveats that the data does not cover:
+
+- 26 tools, not 60. A user wiring up several MCP servers could pass 60 easily,
+  and nothing here says what happens there.
+- One task on a 6-file repository. Tool *selection* was tested; tool
+  *disambiguation* between two genuinely similar tools (two different
+  file-search tools from two servers, say) was not.

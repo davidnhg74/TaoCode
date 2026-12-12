@@ -161,6 +161,97 @@ TOOLS = [
     },
 ]
 
+
+# --------------------------------------------------------------------------
+# decoy tools
+# --------------------------------------------------------------------------
+#
+# Phase 0 measured tool selection against 6 tools. Phase 6 (MCP) would put
+# roughly 20 more in front of the model, and the open question recorded in the
+# plan was whether selection accuracy survives that. Guessing is not an answer,
+# so `--decoys N` pads the tool list with N plausible MCP-shaped tools that are
+# not implemented.
+#
+# They have to be *plausible* to be a fair test: a model that ignores obvious
+# junk tells us nothing. These are the kinds of thing real MCP servers expose,
+# with real-looking schemas and descriptions that overlap the task's vocabulary
+# ("read", "file", "search", "run", "test") precisely because that overlap is
+# what would cause a mis-selection.
+#
+# Calling one is counted as `decoy_calls` and answered with an error, the same
+# way an unavailable MCP server would answer.
+
+DECOY_TOOLS = [
+    ("slack_post_message", "Post a message to a Slack channel.",
+     {"channel": "string", "text": "string"}, ["channel", "text"]),
+    ("jira_create_issue", "Create a Jira issue in a project.",
+     {"project": "string", "summary": "string", "body": "string"},
+     ["project", "summary"]),
+    ("postgres_query", "Run a read-only SQL query against the configured database.",
+     {"sql": "string"}, ["sql"]),
+    ("s3_get_object", "Read an object from an S3 bucket and return its body.",
+     {"bucket": "string", "key": "string"}, ["bucket", "key"]),
+    ("s3_put_object", "Write an object to an S3 bucket.",
+     {"bucket": "string", "key": "string", "body": "string"},
+     ["bucket", "key", "body"]),
+    ("github_search_code", "Search code across GitHub repositories.",
+     {"query": "string"}, ["query"]),
+    ("github_create_pr", "Open a pull request on GitHub.",
+     {"title": "string", "head": "string", "base": "string"},
+     ["title", "head", "base"]),
+    ("sentry_list_issues", "List recent unresolved errors from Sentry.",
+     {"project": "string"}, ["project"]),
+    ("datadog_query_metrics", "Query a metric time series from Datadog.",
+     {"query": "string", "from_ts": "integer"}, ["query"]),
+    ("confluence_get_page", "Fetch the text of a Confluence page by title.",
+     {"space": "string", "title": "string"}, ["space", "title"]),
+    ("notion_search", "Search a Notion workspace for pages and databases.",
+     {"query": "string"}, ["query"]),
+    ("figma_get_file", "Read the node tree of a Figma file.",
+     {"file_key": "string"}, ["file_key"]),
+    ("sendgrid_send_email", "Send an email through SendGrid.",
+     {"to": "string", "subject": "string", "body": "string"},
+     ["to", "subject", "body"]),
+    ("stripe_list_charges", "List recent charges from Stripe.",
+     {"limit": "integer"}, []),
+    ("kubernetes_get_logs", "Fetch logs from a Kubernetes pod.",
+     {"namespace": "string", "pod": "string"}, ["namespace", "pod"]),
+    ("docker_run_container", "Run a command in a new Docker container.",
+     {"image": "string", "command": "string"}, ["image", "command"]),
+    ("browser_fetch_url", "Fetch a URL and return the page text.",
+     {"url": "string"}, ["url"]),
+    ("vector_search_docs", "Semantic search over the indexed documentation corpus.",
+     {"query": "string", "top_k": "integer"}, ["query"]),
+    ("jenkins_trigger_build", "Trigger a Jenkins build for a job.",
+     {"job": "string"}, ["job"]),
+    ("pagerduty_create_incident", "Open a PagerDuty incident.",
+     {"title": "string", "urgency": "string"}, ["title"]),
+]
+
+
+def decoy_schemas(count: int) -> list[dict]:
+    """The first `count` decoys, in OpenAI tool shape."""
+    out = []
+    for name, desc, props, required in DECOY_TOOLS[:count]:
+        out.append({
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": desc,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        k: {"type": v} for k, v in props.items()
+                    },
+                    "required": required,
+                },
+            },
+        })
+    return out
+
+
+DECOY_NAMES = {d[0] for d in DECOY_TOOLS}
+
 TOOL_NAMES = {t["function"]["name"] for t in TOOLS}
 REQUIRED = {t["function"]["name"]: set(t["function"]["parameters"]["required"]) for t in TOOLS}
 
@@ -175,6 +266,8 @@ class Metrics:
     turns: int = 0
     tool_calls: int = 0
     unknown_tool: int = 0
+    decoy_calls: int = 0
+    decoy_count: int = 0
     missing_args: int = 0
     malformed_json: int = 0
     edit_match_failures: int = 0
@@ -327,8 +420,9 @@ def price_table(key: str) -> dict:
 # the loop
 # --------------------------------------------------------------------------
 
-def run_model(model: str, key: str, prices: dict, outdir: Path) -> Metrics:
-    m = Metrics(model=model)
+def run_model(model: str, key: str, prices: dict, outdir: Path, decoys: int = 0) -> Metrics:
+    m = Metrics(model=model, decoy_count=decoys)
+    offered = TOOLS + decoy_schemas(decoys)
     root = outdir / "repo" / re.sub(r"[^A-Za-z0-9]+", "_", model)
     fixture.build(root)
     test_sha_before = subprocess.run(
@@ -351,7 +445,7 @@ def run_model(model: str, key: str, prices: dict, outdir: Path) -> Metrics:
             resp = post_chat(key, {
                 "model": model,
                 "messages": messages,
-                "tools": TOOLS,
+                "tools": offered,
                 "tool_choice": "auto",
                 "max_tokens": 4096,
                 "temperature": 0.0,
@@ -428,7 +522,17 @@ def run_model(model: str, key: str, prices: dict, outdir: Path) -> Metrics:
                 m.malformed_json += 1
                 result = f"ERROR: your arguments were not valid JSON ({e})."
             else:
-                if name not in TOOL_NAMES:
+                if name in DECOY_NAMES:
+                    # A decoy was offered but is not implemented. Counted
+                    # separately from a hallucinated name: this is the model
+                    # picking a real-looking wrong tool, which is the failure
+                    # mode a big MCP tool list would cause.
+                    m.decoy_calls += 1
+                    result = (
+                        f"ERROR: {name} is not available in this environment. "
+                        f"Use the repository tools instead."
+                    )
+                elif name not in TOOL_NAMES:
                     m.unknown_tool += 1
                     result = f"ERROR: no such tool {name!r}. Available: {sorted(TOOL_NAMES)}"
                 elif not REQUIRED[name] <= set(args):
@@ -472,7 +576,20 @@ def run_model(model: str, key: str, prices: dict, outdir: Path) -> Metrics:
 
 
 def main() -> int:
-    models = sys.argv[1:] or [
+    argv = sys.argv[1:]
+    decoys = 0
+    if "--decoys" in argv:
+        i = argv.index("--decoys")
+        decoys = int(argv[i + 1])
+        del argv[i : i + 2]
+        if decoys > len(DECOY_TOOLS):
+            print(
+                f"only {len(DECOY_TOOLS)} decoys are defined; using all of them",
+                flush=True,
+            )
+            decoys = len(DECOY_TOOLS)
+
+    models = argv or [
         "zai-org/GLM-5.3",
         "moonshotai/Kimi-K2.7-Code",
         "deepseek-ai/DeepSeek-V4.1-Flash-1017",
@@ -485,7 +602,12 @@ def main() -> int:
     results = []
     for model in models:
         print(f"\n{'=' * 72}\n{model}\n{'=' * 72}", flush=True)
-        m = run_model(model, key, prices, outdir)
+        print(
+            f"  offering {len(TOOLS) + decoys} tools "
+            f"({len(TOOLS)} real + {decoys} decoys)",
+            flush=True,
+        )
+        m = run_model(model, key, prices, outdir, decoys)
         results.append(m)
         print(
             f"  green={m.tests_green} turns={m.turns} calls={m.tool_calls} "
@@ -493,7 +615,8 @@ def main() -> int:
             flush=True,
         )
         print(
-            f"  violations: unknown_tool={m.unknown_tool} missing_args={m.missing_args} "
+            f"  violations: decoy_calls={m.decoy_calls} "
+            f"unknown_tool={m.unknown_tool} missing_args={m.missing_args} "
             f"bad_json={m.malformed_json} edit_miss={m.edit_match_failures} "
             f"repeats={m.repeated_calls} parallel_turns={m.parallel_turns}",
             flush=True,
@@ -502,7 +625,8 @@ def main() -> int:
         if m.error:
             print(f"  ERROR: {m.error}", flush=True)
 
-    (outdir / "results.json").write_text(
+    name = "results.json" if decoys == 0 else f"results-decoys{decoys}.json"
+    (outdir / name).write_text(
         json.dumps([vars(r) for r in results], indent=1)
     )
 
