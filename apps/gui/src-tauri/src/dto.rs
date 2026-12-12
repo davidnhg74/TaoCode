@@ -223,6 +223,10 @@ pub enum GuiEvent {
         reason: &'static str,
         text: String,
         turns: u32,
+        /// Files the turn changed, as the tool layer recorded them.
+        changed_files: Vec<String>,
+        /// Shell commands the turn ran, in order.
+        commands: Vec<String>,
         cost_usd: f64,
     },
     /// The turn ended in an error rather than a stop reason.
@@ -292,6 +296,8 @@ impl GuiEvent {
             text: o.text.clone(),
             turns: o.turns,
             cost_usd: o.cost_usd,
+            changed_files: o.effects.files.clone(),
+            commands: o.effects.commands.clone(),
         }
     }
 }

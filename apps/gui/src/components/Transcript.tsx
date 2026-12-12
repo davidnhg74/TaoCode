@@ -143,6 +143,45 @@ export function Transcript({
               return <Reasoning key={e.id} text={e.text} />;
             case "tool":
               return <ToolRow key={e.id} entry={e} />;
+            case "effects": {
+              const n = e.changedFiles.length;
+              const c = e.commands.length;
+              return (
+                <div key={e.id} className="effects">
+                  <span className="effects__mark" aria-hidden="true">
+                    ✓
+                  </span>
+                  {n === 0 && c === 0 ? (
+                    // The important case. A long, confident reply that
+                    // changed nothing is the shape of a model describing
+                    // work instead of doing it.
+                    <span className="effects__none">
+                      Nothing on disk changed, and no command ran.
+                    </span>
+                  ) : (
+                    <span className="effects__body">
+                      {n > 0 && (
+                        <>
+                          <strong>
+                            {n} {n === 1 ? "file" : "files"} changed:
+                          </strong>{" "}
+                          <span className="mono">{e.changedFiles.join(", ")}</span>
+                        </>
+                      )}
+                      {n > 0 && c > 0 && <br />}
+                      {c > 0 && (
+                        <>
+                          <strong>
+                            {c} {c === 1 ? "command" : "commands"}:
+                          </strong>{" "}
+                          <span className="mono">{e.commands.join(" · ")}</span>
+                        </>
+                      )}
+                    </span>
+                  )}
+                </div>
+              );
+            }
             case "notice":
               return (
                 <div key={e.id} className={`notice notice--${e.tone}`}>

@@ -123,3 +123,32 @@ describe("transcriptFilename", () => {
     );
   });
 });
+
+describe("turn effects in the export", () => {
+  const effects = (changedFiles: string[], commands: string[]): Entry => ({
+    id: "e1",
+    role: "effects",
+    changedFiles,
+    commands,
+  });
+
+  test("lists what changed, so prose can be checked against it", () => {
+    const md = toMarkdown([effects(["src/a.rs", "notes.md"], ["cargo test"])], {
+      model: "m",
+      workspace: "/p",
+      costUsd: 0,
+    });
+    expect(md).toContain("changed 2: src/a.rs, notes.md");
+    expect(md).toContain("ran 1: cargo test");
+  });
+
+  test("says plainly when a turn changed nothing", () => {
+    // The case the whole feature is for: a long reply that did nothing.
+    const md = toMarkdown([effects([], [])], {
+      model: "m",
+      workspace: "/p",
+      costUsd: 0,
+    });
+    expect(md).toContain("nothing on disk changed, no command ran");
+  });
+});

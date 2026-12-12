@@ -271,6 +271,32 @@ The cost of that approach is coverage: tables, images and inline HTML are not
 supported, and anything unrecognised is shown as written. That is what the app
 did for everything before, and it is never wrong, only plain.
 
+### What a turn actually did
+
+Every turn ends with a line recording what changed on disk:
+
+```
+1 file changed: src/ledger.py · 1 command run: python3 -m pytest -q
+```
+
+or, when nothing did:
+
+```
+nothing on disk changed, no command ran
+```
+
+This is recorded by the tool layer, not written by the model. That is the whole
+point: a reply is the model's account of itself and cannot be checked against
+itself. A model that says "I have prepared a complete production package, stand
+by" is reporting on its own work, and this line sits directly underneath saying
+whether anything happened.
+
+A refused tool call and a failed one are **not** counted. A summary that counted
+attempts would be as unreliable as the prose it exists to check. Reads are not
+counted either — "read 40 files" buries the only line that matters.
+
+It appears in both frontends and in a saved transcript.
+
 ### Choosing a model
 
 Settings lists every model that supports tool calling, with its prices read live

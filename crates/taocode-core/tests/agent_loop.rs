@@ -613,3 +613,142 @@ async fn a_system_prompt_is_sent_first() {
         Some("You are a careful agent.")
     );
 }
+
+// ---------------------------------------------------------------------------
+// What a turn actually did
+//
+// These exist because of a real session: a model wrote 1,996 lines claiming to
+// have built "production packages" and to be continuing work, having written
+// two small files and stopped. The prose is the model's account of itself, so
+// it cannot be checked against itself. `Outcome::effects` is recorded by the
+// tool layer, and these pin that it reports what happened rather than what was
+// attempted or claimed.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_turn_reports_the_files_it_changed_and_the_commands_it_ran() {
+    let f = Fixture::new("effects-ok");
+    let mut a = agent(
+        &f,
+        vec![
+            scripted(
+                "",
+                &[("write_file", r#"{"path":"notes.md","content":"hello"}"#)],
+                100,
+                10,
+            ),
+            scripted("", &[("bash", r#"{"command":"echo hi"}"#)], 100, 10),
+            scripted("Done.", &[], 100, 10),
+        ],
+    )
+    .with_policy(PermissionPolicy::new(RuleSet::new()))
+    .with_cost_tracker(CostTracker::default());
+
+    let out = a
+        .run("do it", &mut ApproveAllDangerously, &mut |_| {})
+        .await
+        .unwrap();
+
+    assert_eq!(out.effects.files, vec!["notes.md"]);
+    assert_eq!(out.effects.commands, vec!["echo hi"]);
+    assert!(!out.effects.is_empty());
+}
+
+#[tokio::test]
+async fn a_turn_that_only_talked_reports_nothing_changed() {
+    // The shape of the failure this is for: a long, confident reply that
+    // touched nothing at all.
+    let f = Fixture::new("effects-talk");
+    let mut a = agent(
+        &f,
+        vec![scripted(
+            "I have prepared a complete production package. Stand by.",
+            &[],
+            100,
+            200,
+        )],
+    );
+
+    let out = a
+        .run("make videos", &mut ApproveAllDangerously, &mut |_| {})
+        .await
+        .unwrap();
+
+    assert!(
+        out.effects.is_empty(),
+        "nothing was changed, whatever the reply said"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_write_is_not_reported_as_a_change() {
+    // A summary that counted attempts would be as unreliable as the prose it
+    // exists to check.
+    let f = Fixture::new("effects-denied");
+    let mut a = agent(
+        &f,
+        vec![
+            scripted(
+                "",
+                &[("write_file", r#"{"path":"notes.md","content":"x"}"#)],
+                100,
+                10,
+            ),
+            scripted("I could not write it.", &[], 100, 10),
+        ],
+    );
+
+    let out = a.run("write it", &mut DenyAll, &mut |_| {}).await.unwrap();
+
+    assert!(out.effects.is_empty(), "a refused write changed nothing");
+    assert!(
+        !f.0.join("notes.md").exists(),
+        "and the file really is not there"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_tool_call_is_not_reported_as_a_change() {
+    let f = Fixture::new("effects-failed");
+    let mut a = agent(
+        &f,
+        vec![
+            // No such path: the tool errors rather than writing anything.
+            scripted(
+                "",
+                &[("edit_file", r#"{"path":"nope.rs","old":"a","new":"b"}"#)],
+                100,
+                10,
+            ),
+            scripted("That file is missing.", &[], 100, 10),
+        ],
+    )
+    .with_policy(PermissionPolicy::new(RuleSet::new()));
+
+    let out = a
+        .run("edit it", &mut ApproveAllDangerously, &mut |_| {})
+        .await
+        .unwrap();
+
+    assert!(out.effects.is_empty(), "a failed edit changed nothing");
+}
+
+#[tokio::test]
+async fn reading_the_whole_project_is_not_a_change() {
+    let f = Fixture::new("effects-reads");
+    let mut a = agent(
+        &f,
+        vec![
+            scripted("", &[("read_file", r#"{"path":"README.md"}"#)], 100, 10),
+            scripted("", &[("read_file", r#"{"path":"src/lib.rs"}"#)], 100, 10),
+            scripted("Read both.", &[], 100, 10),
+        ],
+    );
+
+    let out = a
+        .run("look around", &mut ApproveAllDangerously, &mut |_| {})
+        .await
+        .unwrap();
+
+    assert!(out.effects.is_empty());
+}

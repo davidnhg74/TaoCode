@@ -38,7 +38,7 @@ use crate::cost::{CostTracker, TurnCost};
 use crate::errors::{Error, Result};
 use crate::http::Completion;
 use crate::models::Price;
-use crate::permission::{Decision, Grant, PermissionPolicy, PermissionRequest};
+use crate::permission::{Decision, Grant, PermissionPolicy, PermissionRequest, Risk};
 use crate::tools::ToolRegistry;
 use crate::wire::{ChatRequest, Message, Role, ToolCall};
 use crate::workspace::Workspace;
@@ -193,6 +193,51 @@ pub struct Outcome {
     pub text: String,
     pub turns: u32,
     pub cost_usd: f64,
+    /// What the turn actually did, recorded by the tool layer.
+    pub effects: Effects,
+}
+
+/// What a turn changed, as the tools report it rather than as the model
+/// describes it.
+///
+/// This exists because of a real session: a model produced 1,996 lines of
+/// prose claiming to have built "production packages" and to be continuing
+/// work, having written two small files and stopped. Prose is the model's
+/// account of itself and cannot be checked against itself. These are recorded
+/// where the work happens, so a frontend can show the user what was actually
+/// done next to what they were told.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Effects {
+    /// Paths of files written or edited, in the order first touched, without
+    /// repeats. A file edited five times is one changed file, not five.
+    pub files: Vec<String>,
+    /// Shell commands that ran, in order. Repeats are kept: running the same
+    /// command twice is a fact about the turn.
+    pub commands: Vec<String>,
+}
+
+impl Effects {
+    fn record(&mut self, risk: Risk, subject: &str) {
+        match risk {
+            // Reads are not effects. Saying "read 40 files" buries the one
+            // line that matters, which is what changed.
+            Risk::Read => {}
+            Risk::Write => {
+                if !self.files.iter().any(|f| f == subject) {
+                    self.files.push(subject.to_string());
+                }
+            }
+            Risk::Execute => self.commands.push(subject.to_string()),
+        }
+    }
+
+    /// Whether the turn changed anything at all.
+    ///
+    /// The case worth naming: a long reply that touched nothing. That is the
+    /// shape of a model describing work instead of doing it.
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.commands.is_empty()
+    }
 }
 
 /// The agent.
@@ -207,6 +252,7 @@ pub struct Agent<C: Completer> {
     messages: Vec<Message>,
     max_turns: u32,
     max_tokens: Option<u32>,
+    effects: Effects,
 }
 
 impl<C: Completer> Agent<C> {
@@ -222,6 +268,7 @@ impl<C: Completer> Agent<C> {
             messages: Vec::new(),
             max_turns: DEFAULT_MAX_TURNS,
             max_tokens: Some(8192),
+            effects: Effects::default(),
         }
     }
 
@@ -411,6 +458,7 @@ impl<C: Completer> Agent<C> {
             text: last_text,
             turns,
             cost_usd: self.cost.spent_usd(),
+            effects: std::mem::take(&mut self.effects),
         })
     }
 
@@ -513,7 +561,14 @@ impl<C: Completer> Agent<C> {
         }
 
         match self.registry.run(&name, &self.workspace, &args) {
-            Ok(out) => (out, false, false),
+            Ok(out) => {
+                // Recorded only on success, and only here. A tool that failed
+                // or was refused changed nothing, and a summary that counted
+                // attempts would be as unreliable as the prose it exists to
+                // check.
+                self.effects.record(request.risk, &request.subject);
+                (out, false, false)
+            }
             Err(e) => (format!("ERROR: {e}"), true, false),
         }
     }
@@ -635,5 +690,55 @@ mod plan_refusal_message_tests {
             !body.contains("  "),
             "double space in the refusal message: {body}"
         );
+    }
+}
+
+#[cfg(test)]
+mod effects_tests {
+    use super::*;
+
+    #[test]
+    fn reads_are_not_effects() {
+        // A turn that read forty files and changed nothing changed nothing.
+        // Counting reads here would bury the only line that matters.
+        let mut e = Effects::default();
+        e.record(Risk::Read, "src/main.rs");
+        e.record(Risk::Read, "src/lib.rs");
+        assert!(e.is_empty());
+    }
+
+    #[test]
+    fn a_file_edited_repeatedly_is_one_changed_file() {
+        let mut e = Effects::default();
+        e.record(Risk::Write, "src/a.rs");
+        e.record(Risk::Write, "src/b.rs");
+        e.record(Risk::Write, "src/a.rs");
+        assert_eq!(e.files, vec!["src/a.rs", "src/b.rs"]);
+    }
+
+    #[test]
+    fn a_command_run_twice_is_recorded_twice() {
+        // Unlike a file, running the same command again is a fact about what
+        // happened, not a duplicate.
+        let mut e = Effects::default();
+        e.record(Risk::Execute, "cargo test");
+        e.record(Risk::Execute, "cargo test");
+        assert_eq!(e.commands.len(), 2);
+    }
+
+    #[test]
+    fn files_keep_the_order_they_were_first_touched() {
+        let mut e = Effects::default();
+        for f in ["z.rs", "a.rs", "m.rs", "a.rs"] {
+            e.record(Risk::Write, f);
+        }
+        assert_eq!(e.files, vec!["z.rs", "a.rs", "m.rs"]);
+    }
+
+    #[test]
+    fn a_turn_that_only_ran_a_command_is_not_empty() {
+        let mut e = Effects::default();
+        e.record(Risk::Execute, "ls");
+        assert!(!e.is_empty());
     }
 }

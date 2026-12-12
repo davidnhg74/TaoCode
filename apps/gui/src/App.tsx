@@ -150,6 +150,14 @@ export default function App() {
           break;
         case "finished":
           setAsk(null);
+          // Appended before the stop notice, so the order read is: what it
+          // said, what it did, why it stopped.
+          push({
+            id: nextId(),
+            role: "effects",
+            changedFiles: e.changedFiles,
+            commands: e.commands,
+          });
           setBusy(false);
           setTurnStartedAt(null);
           setSessionUsd(e.costUsd);

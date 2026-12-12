@@ -399,3 +399,127 @@ mod tests {
         Renderer::new(Style::plain(), false).report_stop(R::Completed);
     }
 }
+
+impl Renderer {
+    /// One line saying what the turn actually did.
+    ///
+    /// Printed next to the model's own account of itself, which cannot be
+    /// checked against itself. Returns `None` for a turn that neither changed
+    /// a file nor ran a command **and** said nothing worth doubting — that is
+    /// never the case here, so it always prints: the empty result is the most
+    /// useful one, because a long confident reply that touched nothing is the
+    /// shape of a model describing work rather than doing it.
+    pub fn effects_summary(&self, e: &taocode_core::agent::Effects) -> String {
+        let s = &self.style;
+        if e.is_empty() {
+            return s.dim("nothing on disk changed, no command ran");
+        }
+
+        let mut parts = Vec::new();
+        if !e.files.is_empty() {
+            parts.push(format!(
+                "{} {} changed: {}",
+                e.files.len(),
+                if e.files.len() == 1 { "file" } else { "files" },
+                e.files.join(", ")
+            ));
+        }
+        if !e.commands.is_empty() {
+            parts.push(format!(
+                "{} {} run: {}",
+                e.commands.len(),
+                if e.commands.len() == 1 {
+                    "command"
+                } else {
+                    "commands"
+                },
+                e.commands
+                    .iter()
+                    .map(|c| one_line(c))
+                    .collect::<Vec<_>>()
+                    .join(" ; ")
+            ));
+        }
+        s.dim(&parts.join(" · "))
+    }
+}
+
+/// Flattens a command to one line, shortened.
+///
+/// A summary is only useful if it is one line. A heredoc or a `python3 -c`
+/// with embedded newlines otherwise spills across the terminal and buries the
+/// file list it sits next to.
+fn one_line(cmd: &str) -> String {
+    const MAX: usize = 60;
+    let flat = cmd.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() > MAX {
+        let mut out: String = flat.chars().take(MAX - 1).collect();
+        out.push('…');
+        out
+    } else {
+        flat
+    }
+}
+
+#[cfg(test)]
+mod effects_summary_tests {
+    use super::*;
+    use taocode_core::agent::Effects;
+
+    fn plain() -> Renderer {
+        Renderer::new(Style::plain(), false)
+    }
+
+    #[test]
+    fn a_turn_that_changed_nothing_says_so() {
+        let out = plain().effects_summary(&Effects::default());
+        assert!(out.contains("nothing on disk changed"), "{out}");
+    }
+
+    #[test]
+    fn files_and_commands_are_both_named() {
+        let e = Effects {
+            files: vec!["src/a.rs".into(), "notes.md".into()],
+            commands: vec!["cargo test".into()],
+        };
+        let out = plain().effects_summary(&e);
+        assert!(out.contains("2 files changed: src/a.rs, notes.md"), "{out}");
+        assert!(out.contains("1 command run: cargo test"), "{out}");
+    }
+
+    #[test]
+    fn a_multi_line_command_is_flattened_and_shortened() {
+        // A `python3 -c "..."` or a heredoc otherwise spills across the
+        // terminal and buries the file list beside it.
+        let e = Effects {
+            files: Vec::new(),
+            commands: vec!["python3 -c \"\nimport x\nassert x.f() == 1\nprint('ok')\n\"".into()],
+        };
+        let out = plain().effects_summary(&e);
+        assert!(
+            !out.contains('\n'),
+            "summary must stay on one line: {out:?}"
+        );
+        assert!(out.contains("python3 -c"), "{out}");
+    }
+
+    #[test]
+    fn a_very_long_command_is_truncated() {
+        let e = Effects {
+            files: Vec::new(),
+            commands: vec!["echo ".to_string() + &"x".repeat(300)],
+        };
+        let out = plain().effects_summary(&e);
+        assert!(out.contains('…'), "{out}");
+        assert!(out.chars().count() < 120, "{}", out.chars().count());
+    }
+
+    #[test]
+    fn one_file_is_singular() {
+        let e = Effects {
+            files: vec!["a.rs".into()],
+            commands: Vec::new(),
+        };
+        assert!(plain().effects_summary(&e).contains("1 file changed"));
+    }
+}

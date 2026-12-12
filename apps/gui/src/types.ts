@@ -78,6 +78,12 @@ export interface ResumedSession {
   costUsd: number;
 }
 
+/** What a turn actually did, shown next to what the model said about it. */
+export interface TurnEffects {
+  changedFiles: string[];
+  commands: string[];
+}
+
 export type GuiEvent =
   /** The app speaking, not the model — a server that was not started, say. */
   | { kind: "notice"; text: string }
@@ -112,6 +118,10 @@ export type GuiEvent =
     }
   | {
       kind: "finished";
+      /** Files the turn changed, as the tool layer recorded them. */
+      changedFiles: string[];
+      /** Shell commands the turn ran, in order. */
+      commands: string[];
       reason: StopReasonName;
       text: string;
       turns: number;
@@ -135,7 +145,19 @@ export type Entry =
       /** Set when the call ran without asking, with the reason why. */
       autoReason?: string;
     }
-  | { id: string; role: "notice"; text: string; tone: "info" | "warn" | "error" };
+  | { id: string; role: "notice"; text: string; tone: "info" | "warn" | "error" }
+  /**
+   * What the turn actually changed, from the tool layer.
+   *
+   * Sits at the end of a turn so the model's account of itself can be read
+   * next to the record of what happened.
+   */
+  | {
+      id: string;
+      role: "effects";
+      changedFiles: string[];
+      commands: string[];
+    };
 
 /** Why a run stopped, in words a user can act on. */
 export const STOP_EXPLANATIONS: Record<StopReasonName, string> = {

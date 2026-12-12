@@ -146,6 +146,25 @@ export function toMarkdown(entries: Entry[], meta: {
       case "notice":
         out.push(`> ${e.text.split("\n").join("\n> ")}`, "");
         break;
+      case "effects": {
+        // Carried into the export deliberately. A saved transcript showing
+        // only the prose loses the one part that can be checked against the
+        // filesystem, which is usually why the transcript is being saved.
+        const bits: string[] = [];
+        if (e.changedFiles.length > 0) {
+          bits.push(`changed ${e.changedFiles.length}: ${e.changedFiles.join(", ")}`);
+        }
+        if (e.commands.length > 0) {
+          bits.push(`ran ${e.commands.length}: ${e.commands.join(" ; ")}`);
+        }
+        out.push(
+          `**What this turn did:** ${
+            bits.length > 0 ? bits.join(" — ") : "nothing on disk changed, no command ran"
+          }`,
+          "",
+        );
+        break;
+      }
       case "reasoning":
         break;
     }

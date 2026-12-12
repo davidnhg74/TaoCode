@@ -395,6 +395,7 @@ async fn turn(
     save_session(agent, project, state, renderer);
 
     let outcome = result?;
+    println!("{}", renderer.effects_summary(&outcome.effects));
     println!("{}", renderer.cost_summary(agent.cost()));
 
     // Persist any rules the user chose to save. Written to .tao/, never to
