@@ -30,6 +30,16 @@ pub struct ModelInfo {
     pub max_output: u64,
     pub price: Price,
     pub features: Vec<String>,
+    /// Runs in a trusted execution environment, per the API.
+    pub confidential: bool,
+    /// What the model accepts: `text`, `image`, `video`.
+    pub modalities: Vec<String>,
+    /// Weight precision, when published: `fp8`, `fp4`, `mxfp4`.
+    ///
+    /// Kept because it is one of the few published facts that bears on how
+    /// well a model follows instructions, and the picker has nothing else to
+    /// go on. `fp4` is aggressive.
+    pub quantization: Option<String>,
 }
 
 impl ModelInfo {
@@ -202,6 +212,12 @@ struct RawModel {
     price: Option<RawPrice>,
     #[serde(default)]
     supported_features: Option<Vec<String>>,
+    #[serde(default)]
+    confidential_compute: Option<bool>,
+    #[serde(default)]
+    input_modalities: Option<Vec<String>>,
+    #[serde(default)]
+    quantization: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -238,6 +254,9 @@ impl RawModel {
                 output_per_mtok: output,
             },
             features: self.supported_features.unwrap_or_default(),
+            confidential: self.confidential_compute.unwrap_or(false),
+            modalities: self.input_modalities.unwrap_or_default(),
+            quantization: self.quantization.filter(|q| !q.is_empty()),
         })
     }
 }
@@ -378,5 +397,210 @@ mod tests {
     #[test]
     fn garbage_body_is_an_error() {
         assert!(Catalog::parse("not json at all").is_err());
+    }
+}
+
+/// What can honestly be said about a model in a picker.
+///
+/// Chutes publishes no description, so nothing here is prose about what a
+/// model is "good at" — that would be invented. Every field is either a
+/// published fact or something Tao Code measured.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelProfile {
+    /// Short facts, e.g. "1.0M context", "vision", "5x cache discount".
+    pub facts: Vec<String>,
+    /// Things a user should know before trusting it with shell access.
+    pub concerns: Vec<String>,
+}
+
+/// Marks a third-party finetune with its safety training removed.
+///
+/// These are published on Chutes alongside the originals and are easy to pick
+/// by accident from an alphabetical list. Tao Code runs shell commands and
+/// edits files on the user's machine, so "this one had its refusals trained
+/// out by someone unaffiliated with the model's authors" is a fact the picker
+/// has to carry. It is not a judgement about whether to use one.
+fn is_safety_stripped(id: &str) -> bool {
+    let lower = id.to_lowercase();
+    ["uncensored", "heretic", "abliterated", "unaligned"]
+        .iter()
+        .any(|m| lower.contains(m))
+}
+
+/// Rounds a token count to something a person reads at a glance.
+fn tokens_short(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1_000_000.0)
+    } else if n >= 1_000 {
+        format!("{}k", n / 1_000)
+    } else {
+        n.to_string()
+    }
+}
+
+impl ModelInfo {
+    /// Whether this model accepts images.
+    pub fn has_vision(&self) -> bool {
+        self.modalities.iter().any(|m| m == "image")
+    }
+
+    /// How much cheaper a cached input token is than a fresh one.
+    ///
+    /// Worth surfacing because it dominates the bill on a long conversation:
+    /// a measured 51-tool run cost $0.0022 at a 99% cache hit against $0.0051
+    /// at 25%.
+    pub fn cache_discount(&self) -> Option<f64> {
+        let p = &self.price;
+        if p.cache_read_per_mtok <= 0.0 || p.cache_read_per_mtok >= p.input_per_mtok {
+            return None;
+        }
+        Some(p.input_per_mtok / p.cache_read_per_mtok)
+    }
+
+    /// The facts and the warnings, for a picker.
+    pub fn profile(&self) -> ModelProfile {
+        let mut facts = vec![format!("{} context", tokens_short(self.context_length))];
+        if self.max_output > 0 {
+            facts.push(format!("{} output", tokens_short(self.max_output)));
+        }
+        if self.has_vision() {
+            facts.push("vision".to_string());
+        }
+        if let Some(d) = self.cache_discount() {
+            facts.push(format!("{d:.0}x cache discount"));
+        }
+        if self.confidential {
+            facts.push("confidential compute".to_string());
+        }
+
+        let mut concerns = Vec::new();
+        if is_safety_stripped(&self.id) {
+            concerns.push(
+                "A third party removed this model's safety training. Tao Code runs shell \
+                 commands and edits files."
+                    .to_string(),
+            );
+        }
+        match self.quantization.as_deref() {
+            // fp4 is aggressive. It is one of the few published facts that
+            // bears on instruction-following, which is what a tool loop needs.
+            Some(q) if q.contains("fp4") => concerns.push(format!(
+                "Heavily quantised ({q}), which can hurt how reliably it follows a tool schema."
+            )),
+            _ => {}
+        }
+        if !self.supports_tools() {
+            concerns
+                .push("Does not advertise tool calling, so the agent loop will not work.".into());
+        }
+
+        ModelProfile { facts, concerns }
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    fn model(id: &str) -> ModelInfo {
+        ModelInfo {
+            id: id.into(),
+            context_length: 1_049_000,
+            max_output: 131_000,
+            price: Price {
+                input_per_mtok: 1.225,
+                cache_read_per_mtok: 0.245,
+                output_per_mtok: 3.85,
+            },
+            features: vec!["tools".into()],
+            confidential: false,
+            modalities: vec!["text".into()],
+            quantization: None,
+        }
+    }
+
+    #[test]
+    fn the_facts_are_facts_and_not_opinions() {
+        let p = model("zai-org/GLM-5.3").profile();
+        assert_eq!(
+            p.facts,
+            vec!["1.0M context", "131k output", "5x cache discount"]
+        );
+        assert!(p.concerns.is_empty());
+    }
+
+    #[test]
+    fn a_safety_stripped_finetune_is_called_out() {
+        // The real risk: these sit next to the originals in an alphabetical
+        // list and are easy to pick by accident.
+        for id in [
+            "dealignai/GLM-5.3-Flash-UNCENSORED-TEE",
+            "coder3101/gemma-4-31B-it-heretic-TEE",
+            "orcarouter/Qwen3.8-27B-Uncensored-TEE",
+        ] {
+            let p = model(id).profile();
+            assert!(
+                p.concerns.iter().any(|c| c.contains("safety training")),
+                "{id} was not flagged"
+            );
+        }
+    }
+
+    #[test]
+    fn an_ordinary_model_is_not_flagged_as_stripped() {
+        for id in [
+            "zai-org/GLM-5.3",
+            "Qwen/Qwen4-Max",
+            "moonshotai/Kimi-K3-TEE",
+        ] {
+            assert!(model(id).profile().concerns.is_empty(), "{id}");
+        }
+    }
+
+    #[test]
+    fn heavy_quantisation_is_surfaced() {
+        let mut m = model("google/gemma-4-26B-A4B-it-TEE");
+        m.quantization = Some("fp4".into());
+        assert!(
+            m.profile().concerns.iter().any(|c| c.contains("quantised")),
+            "fp4 should be surfaced"
+        );
+
+        m.quantization = Some("fp8".into());
+        assert!(
+            m.profile().concerns.is_empty(),
+            "fp8 is ordinary and should not be a warning"
+        );
+    }
+
+    #[test]
+    fn no_cache_discount_is_reported_when_there_is_none() {
+        let mut m = model("x");
+        m.price.cache_read_per_mtok = m.price.input_per_mtok;
+        assert_eq!(m.cache_discount(), None);
+        assert!(!m.profile().facts.iter().any(|f| f.contains("cache")));
+    }
+
+    #[test]
+    fn vision_and_confidential_compute_are_reported() {
+        let mut m = model("moonshotai/Kimi-K3-TEE");
+        m.modalities = vec!["text".into(), "image".into(), "video".into()];
+        m.confidential = true;
+        let facts = m.profile().facts;
+        assert!(facts.contains(&"vision".to_string()));
+        assert!(facts.contains(&"confidential compute".to_string()));
+    }
+
+    #[test]
+    fn a_model_without_tool_calling_is_called_unusable() {
+        let mut m = model("x");
+        m.features = vec!["json_mode".into()];
+        assert!(
+            m.profile()
+                .concerns
+                .iter()
+                .any(|c| c.contains("agent loop")),
+            "the picker must say the loop will not work"
+        );
     }
 }

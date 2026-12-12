@@ -34,6 +34,7 @@ pub mod permission;
 pub mod secrets;
 pub mod session;
 pub mod tools;
+pub mod verify;
 pub mod wire;
 pub mod workspace;
 

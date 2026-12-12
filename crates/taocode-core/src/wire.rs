@@ -63,7 +63,18 @@ pub struct Message {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
 
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// `null` and absent both mean "no calls".
+    ///
+    /// Several Chutes models send an explicit `"tool_calls": null` on a turn
+    /// that made none. `#[serde(default)]` fires only on an *absent* field, so
+    /// without this the whole response fails to parse and the model looks
+    /// broken. This is the same bug that silently broke streaming in Phase 1,
+    /// found again here because five models in the catalog hit it.
+    #[serde(
+        default,
+        deserialize_with = "null_as_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub tool_calls: Vec<ToolCall>,
 
     /// Set only on a `Tool` message; must match the `id` of the call it answers.
@@ -362,5 +373,46 @@ mod tests {
         let json = serde_json::to_string(&m).unwrap();
         assert!(json.contains(r#""tool_call_id":"call_1""#), "got {json}");
         assert!(!json.contains("tool_calls"), "got {json}");
+    }
+}
+
+#[cfg(test)]
+mod null_tool_calls_tests {
+    use super::*;
+
+    /// Captured from a real Chutes response. Five of the twenty-three models
+    /// in the catalog send `tool_calls: null`; before this was handled, every
+    /// one of them failed to parse and was indistinguishable from a model
+    /// that cannot call tools at all.
+    const REAL_NULL_TOOL_CALLS: &str = r#"{
+        "role": "assistant",
+        "content": "Here is the answer.",
+        "tool_calls": null,
+        "reasoning_content": null
+    }"#;
+
+    #[test]
+    fn a_null_tool_calls_field_parses_as_no_calls() {
+        let m: Message = serde_json::from_str(REAL_NULL_TOOL_CALLS).unwrap();
+        assert!(m.tool_calls.is_empty());
+        assert_eq!(m.content.as_deref(), Some("Here is the answer."));
+    }
+
+    #[test]
+    fn an_absent_tool_calls_field_still_parses() {
+        let m: Message = serde_json::from_str(r#"{"role":"assistant","content":"hi"}"#).unwrap();
+        assert!(m.tool_calls.is_empty());
+    }
+
+    #[test]
+    fn real_tool_calls_still_parse() {
+        let m: Message = serde_json::from_str(
+            r#"{"role":"assistant","content":null,"tool_calls":[
+                 {"id":"c1","type":"function",
+                  "function":{"name":"read_file","arguments":"{\"path\":\"a.rs\"}"}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(m.tool_calls.len(), 1);
+        assert_eq!(m.tool_calls[0].function.name, "read_file");
     }
 }

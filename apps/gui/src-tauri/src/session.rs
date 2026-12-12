@@ -821,6 +821,66 @@ mod persistence_tests {
     /// Driven through the record rather than a live `Session`, which needs the
     /// network to build. What is being checked is that what the window shows
     /// comes back from disk, so that is what is exercised.
+    /// Exercises `Session::persist` itself.
+    ///
+    /// The round-trip test below drives `SessionRecord` directly, which
+    /// proves the format but not the call. A GUI that never invoked persist
+    /// would pass that test and still lose every conversation — which is
+    /// exactly the failure this feature exists to prevent.
+    #[test]
+    fn persist_creates_the_directory_and_writes_the_file() {
+        let scratch = Scratch::new("persist");
+        let mut session = Session {
+            built_planning: false,
+            plan: std::sync::Arc::new(AtomicBool::new(false)),
+            record: SessionRecord::new("zai-org/GLM-5.3"),
+            carried_usd: 0.0,
+            mcp: taocode_core::McpHub::default(),
+            mcp_notes: Vec::new(),
+            model: "zai-org/GLM-5.3".into(),
+            workspace: scratch.0.clone(),
+            bypass: false,
+            agent: super::tests::unreachable_agent(),
+        };
+
+        // Nothing there yet: persist must create `.tao/sessions/` itself,
+        // rather than assuming some earlier step made it.
+        assert!(!taocode_core::session::sessions_dir(&scratch.0).exists());
+
+        session.persist().expect("persist should succeed");
+
+        assert!(
+            session.record.path(&scratch.0).exists(),
+            "no file was written to {:?}",
+            session.record.path(&scratch.0)
+        );
+        assert_eq!(taocode_core::session::list(&scratch.0).len(), 1);
+    }
+
+    #[test]
+    fn persist_is_safe_to_call_repeatedly_and_keeps_one_file_per_session() {
+        // It runs after every exchange, so a second call must update the same
+        // record rather than pile up a file per turn.
+        let scratch = Scratch::new("repeat");
+        let mut session = Session {
+            built_planning: false,
+            plan: std::sync::Arc::new(AtomicBool::new(false)),
+            record: SessionRecord::new("m"),
+            carried_usd: 0.0,
+            mcp: taocode_core::McpHub::default(),
+            mcp_notes: Vec::new(),
+            model: "m".into(),
+            workspace: scratch.0.clone(),
+            bypass: false,
+            agent: super::tests::unreachable_agent(),
+        };
+
+        session.persist().unwrap();
+        session.persist().unwrap();
+        session.persist().unwrap();
+        assert_eq!(taocode_core::session::list(&scratch.0).len(), 1);
+    }
+
     #[test]
     fn a_saved_conversation_comes_back_as_a_transcript() {
         use taocode_core::wire::{FunctionCall, Message, ToolCall};
