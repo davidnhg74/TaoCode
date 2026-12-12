@@ -8,7 +8,7 @@
  */
 
 import { invoke, Channel } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { GuiDecision, GuiEvent, GuiSettings, ModelRow } from "./types";
 
@@ -53,6 +53,26 @@ export function send(
   const channel = new Channel<GuiEvent>();
   channel.onmessage = onEvent;
   return invoke<void>("send", { prompt, model, onEvent: channel });
+}
+
+/**
+ * Asks where to put a file, then writes it.
+ *
+ * The native save dialog is the consent: the user chooses the location and
+ * the system asks about overwriting. Returns the path written, or null if
+ * they cancelled.
+ */
+export async function saveAs(
+  suggestedName: string,
+  contents: string,
+): Promise<string | null> {
+  const path = await save({
+    defaultPath: suggestedName,
+    title: "Save as",
+  });
+  if (typeof path !== "string") return null;
+  await invoke<void>("save_text", { path, contents });
+  return path;
 }
 
 /** Native folder picker. Returns null if the user cancelled. */

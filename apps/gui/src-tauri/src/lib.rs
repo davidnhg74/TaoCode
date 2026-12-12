@@ -332,6 +332,34 @@ fn session_cost(slot: State<'_, SessionSlot>) -> f64 {
         .unwrap_or(0.0)
 }
 
+/// Writes text the user asked to keep, to a path they chose themselves.
+///
+/// The path comes from the native save dialog, which is the consent step: the
+/// user picked the location and confirmed any overwrite in the system's own
+/// UI, not in ours.
+///
+/// This is deliberately not treated as a security boundary. A frontend able to
+/// call this with an arbitrary path is a frontend that could already call
+/// `send` and have the agent run a shell command, so a path allowlist here
+/// would guard nothing while making legitimate saves fail. What it does guard
+/// against is accident: an empty path, and a payload large enough that writing
+/// it was clearly not what anyone meant.
+#[tauri::command]
+fn save_text(path: String, contents: String) -> CmdResult<()> {
+    const MAX_BYTES: usize = 32 * 1024 * 1024;
+
+    if path.trim().is_empty() {
+        return Err("no file was chosen".into());
+    }
+    if contents.len() > MAX_BYTES {
+        return Err(format!(
+            "that is {} MB, which is larger than this will write",
+            contents.len() / (1024 * 1024)
+        ));
+    }
+    std::fs::write(&path, contents).map_err(|e| format!("could not write {path}: {e}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -354,6 +382,7 @@ pub fn run() {
             cancel,
             session_reset,
             session_cost,
+            save_text,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Tao Code");

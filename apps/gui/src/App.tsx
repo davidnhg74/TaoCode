@@ -15,6 +15,7 @@ import { Settings } from "./components/Settings";
 import { Sidebar } from "./components/Sidebar";
 import { Transcript } from "./components/Transcript";
 import * as ipc from "./ipc";
+import { suggestedFilename, toMarkdown } from "./transcript";
 import {
   STOP_EXPLANATIONS,
   type Entry,
@@ -229,6 +230,40 @@ export default function App() {
     }
   }
 
+  const onSaveCode = useCallback(
+    (code: string, lang: string | null) => {
+      void ipc.saveAs(suggestedFilename(lang), code).catch((e: unknown) => {
+        push({
+          id: nextId(),
+          role: "notice",
+          text: "Could not save: " + String(e),
+          tone: "error",
+        });
+      });
+    },
+    [push],
+  );
+
+  const onSaveTranscript = useCallback(() => {
+    // Null until the first settings load finishes. These hooks sit above the
+    // boot guards below, because a hook that runs on some renders and not
+    // others is a React error, not a style choice.
+    if (!settings) return;
+    const md = toMarkdown(entries, {
+      model: settings.model,
+      workspace: settings.workspace,
+      costUsd: sessionUsd,
+    });
+    void ipc.saveAs("tao-code-transcript.md", md).catch((e: unknown) => {
+      push({
+        id: nextId(),
+        role: "notice",
+        text: "Could not save the transcript: " + String(e),
+        tone: "error",
+      });
+    });
+  }, [entries, settings, sessionUsd, push]);
+
   if (bootError) {
     return (
       <div className="boot boot--error">
@@ -248,6 +283,10 @@ export default function App() {
       ? "Choose a project folder first."
       : "Ask for a change, or describe a bug. Enter sends, Shift+Enter for a new line.";
 
+  // Saving goes through the native dialog, which is where the user chooses
+  // the location and confirms any overwrite. Failures are shown in the
+  // transcript rather than swallowed: a save that silently did nothing is
+  // worse than one that says why.
   return (
     <div className="app">
       <Sidebar
@@ -258,6 +297,8 @@ export default function App() {
         onPickFolder={onPickFolder}
         onOpenSettings={() => setView("settings")}
         onNewChat={onNewChat}
+        onSaveTranscript={onSaveTranscript}
+        canSaveTranscript={entries.length > 0}
       />
 
       <main className="main">
@@ -291,7 +332,7 @@ export default function App() {
                 </ul>
               </div>
             )}
-            <Transcript entries={entries} busy={busy} />
+            <Transcript entries={entries} busy={busy} onSaveCode={onSaveCode} />
             <Composer
               value={draft}
               onChange={setDraft}

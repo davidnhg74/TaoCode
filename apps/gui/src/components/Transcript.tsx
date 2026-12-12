@@ -5,6 +5,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
+import { CopyButton, Markdown } from "../markdown";
 import type { Entry } from "../types";
 
 function ToolRow({ entry }: { entry: Extract<Entry, { role: "tool" }> }) {
@@ -52,7 +53,16 @@ function Reasoning({ text }: { text: string }) {
   );
 }
 
-export function Transcript({ entries, busy }: { entries: Entry[]; busy: boolean }) {
+export function Transcript({
+  entries,
+  busy,
+  onSaveCode,
+}: {
+  entries: Entry[];
+  busy: boolean;
+  /** Absent when the host cannot write files; the button is then not shown. */
+  onSaveCode?: (code: string, lang: string | null) => void;
+}) {
   const end = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const [pinned, setPinned] = useState(true);
@@ -89,7 +99,16 @@ export function Transcript({ entries, busy }: { entries: Entry[]; busy: boolean 
             case "assistant":
               return (
                 <div key={e.id} className="bubble bubble--assistant">
-                  {e.text}
+                  <Markdown
+                    text={e.text}
+                    {...(onSaveCode ? { onSaveCode } : {})}
+                  />
+                  <div className="bubble__actions">
+                    {/* The raw markdown, not the rendered text: pasting this
+                        into an editor or an issue should reproduce what the
+                        model actually wrote. */}
+                    <CopyButton text={e.text} label="Copy markdown" />
+                  </div>
                 </div>
               );
             case "reasoning":

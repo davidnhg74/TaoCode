@@ -62,6 +62,11 @@ jobs:
         working-directory: apps/gui
         run: pnpm install --frozen-lockfile
 
+      # The markdown renderer parses text written by a model, which a third
+      # party may have influenced. Its link allowlist is tested here.
+      - name: GUI unit tests
+        run: pnpm --dir apps/gui test
+
       - name: GUI types
         working-directory: apps/gui
         run: pnpm exec tsc --noEmit

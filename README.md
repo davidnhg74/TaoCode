@@ -201,6 +201,43 @@ false` is there for the rest.
 - **No resources, prompts, sampling or subscriptions.** A server offering them still
   works; those capabilities are not surfaced.
 
+### Reading and keeping what the agent writes
+
+Replies are rendered as Markdown — headings, lists, block quotes and fenced
+code with its language. Each reply has **Copy markdown**, which copies the raw
+source rather than the rendered text, so pasting into an editor or an issue
+reproduces what the model actually wrote. Each code block has **Copy** and
+**Save as…**, and the sidebar has **Save transcript…**, which writes the whole
+conversation — including tool calls and their output — to a Markdown file.
+
+Saving goes through the native save dialog. That dialog *is* the consent step:
+you choose the location and the system asks about overwriting. For code that
+belongs in your project, prefer letting the agent write it with `edit_file` or
+`write_file`, where you approve a diff in context — "Save as…" is for the cases
+where the file belongs somewhere else.
+
+#### The renderer does not produce HTML
+
+Model output is text a third party may have influenced, through a file the
+agent read, a tool result, or an MCP server's response. Every mainstream
+Markdown library renders to an HTML string, which then has to be sanitised
+before it reaches the page — putting safety on the correctness of a sanitiser
+configuration.
+
+This renderer emits React elements instead. There is no HTML string in it and
+no `dangerouslySetInnerHTML` anywhere in the app, so markup in the model's text
+cannot become markup on the page. It is not filtered; there is no path by which
+it could be interpreted as HTML at all.
+
+Link targets are checked against an allowlist of `http`, `https` and `mailto` —
+an allowlist rather than a denylist, so a scheme nobody anticipated is refused
+by default. A link with any other scheme is still shown, as the literal text
+the model wrote, just not as something clickable.
+
+The cost of that approach is coverage: tables, images and inline HTML are not
+supported, and anything unrecognised is shown as written. That is what the app
+did for everything before, and it is never wrong, only plain.
+
 ### Resuming
 
 Conversations are saved to `.tao/sessions/` after every exchange — including one that

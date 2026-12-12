@@ -16,6 +16,9 @@ interface Props {
   onPickFolder: () => void;
   onOpenSettings: () => void;
   onNewChat: () => void;
+  onSaveTranscript: () => void;
+  /** False when there is nothing worth saving yet. */
+  canSaveTranscript: boolean;
 }
 
 export function Sidebar({
@@ -26,6 +29,8 @@ export function Sidebar({
   onPickFolder,
   onOpenSettings,
   onNewChat,
+  onSaveTranscript,
+  canSaveTranscript,
 }: Props) {
   const cap = settings.spendCapUsd;
   const pct = cap ? Math.min(100, (sessionUsd / cap) * 100) : 0;
@@ -97,6 +102,14 @@ export function Sidebar({
       <div className="sidebar__actions">
         <button className="btn btn--ghost btn--wide" onClick={onNewChat} disabled={busy}>
           New conversation
+        </button>
+        <button
+          className="btn btn--ghost btn--wide"
+          onClick={onSaveTranscript}
+          disabled={!canSaveTranscript}
+          title="Write this conversation to a Markdown file"
+        >
+          Save transcript…
         </button>
         <button className="btn btn--ghost btn--wide" onClick={onOpenSettings}>
           Settings
