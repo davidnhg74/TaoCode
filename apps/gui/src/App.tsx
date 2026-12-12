@@ -41,6 +41,15 @@ export default function App() {
   const [view, setView] = useState<"chat" | "settings" | "history">("chat");
   const [sessions, setSessions] = useState<SessionRow[]>([]);
   const [turnStartedAt, setTurnStartedAt] = useState<number | null>(null);
+  /**
+   * When the backend last said anything.
+   *
+   * A spinner proves the window is alive, not that the agent is. A request
+   * that stalls after its headers produces no events at all, which is exactly
+   * what a healthy slow model also looks like — until you notice nothing has
+   * arrived for minutes.
+   */
+  const [lastEventAt, setLastEventAt] = useState<number | null>(null);
 
   const [entries, setEntries] = useState<Entry[]>([]);
   const [draft, setDraft] = useState("");
@@ -72,8 +81,14 @@ export default function App() {
     });
   }, []);
 
+  const noteActivity = useCallback(() => setLastEventAt(Date.now()), []);
+
   const onEvent = useCallback(
     (e: GuiEvent) => {
+      // Every event counts as a sign of life, including ones this switch
+      // ignores. The question the indicator answers is "is anything arriving",
+      // not "is anything worth rendering arriving".
+      noteActivity();
       switch (e.kind) {
         case "notice":
           // Warn, not info: these are things the agent cannot do.
@@ -178,7 +193,7 @@ export default function App() {
           break;
       }
     },
-    [appendText, push],
+    [appendText, push, noteActivity],
   );
 
   async function onSend() {
@@ -187,6 +202,7 @@ export default function App() {
     setDraft("");
     setBusy(true);
     setTurnStartedAt(Date.now());
+    setLastEventAt(Date.now());
     push({ id: nextId(), role: "user", text: prompt });
     try {
       await ipc.send(prompt, undefined, onEvent);
@@ -500,7 +516,8 @@ export default function App() {
               </div>
             )}
             <Transcript
-          turnStartedAt={turnStartedAt} entries={entries} busy={busy} onSaveCode={onSaveCode} />
+          turnStartedAt={turnStartedAt}
+          lastEventAt={lastEventAt} entries={entries} busy={busy} onSaveCode={onSaveCode} />
             <Composer
               value={draft}
               onChange={setDraft}

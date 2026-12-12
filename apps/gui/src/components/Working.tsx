@@ -24,6 +24,22 @@ const FRAME_MS = 80;
 export const STOP_HINT_AFTER = 45;
 
 /**
+ * How long with nothing arriving before the row says so, in seconds.
+ *
+ * A model thinking hard and a connection that has died look identical from
+ * here: in both cases no events arrive. The difference is how long that lasts,
+ * so the row reports it rather than deciding. Twenty seconds is long enough
+ * that an ordinary pause between tool calls does not trip it.
+ */
+export const QUIET_AFTER = 20;
+
+/** Describes a silence, or nothing when the silence is unremarkable. */
+export function quietText(quietSeconds: number): string | null {
+  if (quietSeconds < QUIET_AFTER) return null;
+  return `nothing received for ${elapsedText(quietSeconds)}`;
+}
+
+/**
  * What to call what is happening right now.
  *
  * Derived from the transcript rather than tracked separately: the entries are
@@ -59,10 +75,13 @@ export function elapsedText(seconds: number): string {
 export function Working({
   entries,
   startedAt,
+  lastEventAt,
 }: {
   entries: Entry[];
   /** `Date.now()` when this turn began. */
   startedAt: number;
+  /** `Date.now()` when the backend last said anything. */
+  lastEventAt: number | null;
 }) {
   const [frame, setFrame] = useState(0);
   const [seconds, setSeconds] = useState(() =>
@@ -97,6 +116,10 @@ export function Working({
   }, [startedAt]);
 
   const label = activityLabel(entries);
+  const quiet =
+    lastEventAt === null
+      ? null
+      : quietText(Math.max(0, Math.floor((Date.now() - lastEventAt) / 1000)));
 
   return (
     <div className="working" role="status" aria-live="polite">
@@ -105,6 +128,7 @@ export function Working({
       </span>
       <span className="working__label">{label}…</span>
       <span className="working__time">{elapsedText(seconds)}</span>
+      {quiet && <span className="working__quiet">{quiet}</span>}
       {seconds >= STOP_HINT_AFTER && (
         <span className="working__hint">Stop ends the turn</span>
       )}

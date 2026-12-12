@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activityLabel, elapsedText } from "./Working";
+import { activityLabel, elapsedText, quietText } from "./Working";
 import type { Entry } from "../types";
 
 const user = (text: string): Entry => ({ id: "u", role: "user", text });
@@ -64,5 +64,23 @@ describe("elapsedText", () => {
     expect(elapsedText(60)).toBe("1m 00s");
     expect(elapsedText(65)).toBe("1m 05s");
     expect(elapsedText(611)).toBe("10m 11s");
+  });
+});
+
+describe("quietText", () => {
+  it("says nothing while silence is ordinary", () => {
+    // A pause between tool calls is not news.
+    expect(quietText(0)).toBeNull();
+    expect(quietText(19)).toBeNull();
+  });
+
+  it("reports a silence once it is long enough to question", () => {
+    expect(quietText(20)).toBe("nothing received for 20s");
+    expect(quietText(185)).toBe("nothing received for 3m 05s");
+  });
+
+  it("reports the silence that the real bug produced", () => {
+    // The app sat on one request for 57 minutes saying it was working.
+    expect(quietText(57 * 60)).toBe("nothing received for 57m 00s");
   });
 });

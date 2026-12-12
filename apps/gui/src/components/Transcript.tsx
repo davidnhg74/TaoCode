@@ -58,12 +58,15 @@ export function Transcript({
   entries,
   busy,
   turnStartedAt,
+  lastEventAt,
   onSaveCode,
 }: {
   entries: Entry[];
   busy: boolean;
   /** `Date.now()` when the running turn began, or null when idle. */
   turnStartedAt: number | null;
+  /** When the backend last said anything, for the stall warning. */
+  lastEventAt: number | null;
   /** Absent when the host cannot write files; the button is then not shown. */
   onSaveCode?: (code: string, lang: string | null) => void;
 }) {
@@ -191,7 +194,11 @@ export function Transcript({
           }
         })}
         {busy && turnStartedAt !== null && (
-          <Working entries={entries} startedAt={turnStartedAt} />
+          <Working
+            entries={entries}
+            startedAt={turnStartedAt}
+            lastEventAt={lastEventAt}
+          />
         )}
         <div ref={end} />
       </div>

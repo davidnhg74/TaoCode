@@ -271,6 +271,25 @@ The cost of that approach is coverage: tables, images and inline HTML are not
 supported, and anything unrecognised is shown as written. That is what the app
 did for everything before, and it is never wrong, only plain.
 
+### When a request stalls
+
+A streamed response that stops arriving used to hang forever. `reqwest`'s
+request timeout does not cover a body you poll yourself, so a connection that
+went quiet after its headers was not a timeout — just a stream that had not
+yielded yet. Observed in practice: 57 minutes on one request, 518 KB sent,
+3 KB received, nothing moving, and the window saying it was working.
+
+There is now a **five-minute idle timeout**, reset by every chunk, so a slow
+generation is not cut off and a stalled one fails. It is generous because
+prefill on a very large prompt can legitimately take minutes before the first
+token.
+
+The window also reports the silence: after twenty seconds with nothing
+arriving, the running indicator says `nothing received for 3m 05s` beside the
+elapsed time. A model thinking hard and a dead connection look identical from
+the outside — the difference is how long it lasts, so the indicator reports it
+rather than guessing.
+
 ### What a turn actually did
 
 Every turn ends with a line recording what changed on disk:

@@ -24,6 +24,20 @@ use crate::wire::{ChatRequest, ChatResponse, Message, ToolCall, Usage};
 /// tens of seconds, and a spuriously cancelled request still gets billed.
 const TIMEOUT_SECS: u64 = 600;
 
+/// How long to wait for the *next* bytes of a streaming response.
+///
+/// `Client::timeout` does not cover this. A streamed body consumed with
+/// `bytes_stream()` is polled by us, so a connection that goes quiet after the
+/// headers is not a timeout as far as reqwest is concerned — it is simply a
+/// stream that has not yielded yet, and the loop waits forever. Observed in
+/// practice: the desktop app sat on one request for 57 minutes, 518 KB sent,
+/// 3 KB received, no bytes moving, and the 600-second timeout never fired.
+///
+/// This is an *idle* timeout, reset by every chunk, so a slow generation is
+/// not cut off; only a stalled one is. Generous because prefill on a very
+/// large prompt can legitimately take minutes before the first token.
+const STREAM_IDLE_SECS: u64 = 300;
+
 /// Most error-body bytes kept. Enough to diagnose, not enough to flood a log.
 const MAX_ERROR_BODY: usize = 512;
 
@@ -65,8 +79,32 @@ impl ChutesClient {
         if api_key.trim().is_empty() {
             return Err(Error::NoApiKey);
         }
+        Self::with_idle_timeout(
+            base_url,
+            api_key,
+            std::time::Duration::from_secs(STREAM_IDLE_SECS),
+        )
+    }
+
+    /// Same, with the streaming idle timeout chosen by the caller.
+    ///
+    /// Exists so the stalled-stream test can prove the behaviour in seconds
+    /// rather than sitting out the shipping five minutes. A test that takes
+    /// five minutes gets marked ignored and then stops being run, which for
+    /// this particular bug would be the worst outcome: it is invisible until
+    /// a user is staring at a window that says it is working.
+    pub fn with_idle_timeout(
+        base_url: &str,
+        api_key: impl Into<String>,
+        idle: std::time::Duration,
+    ) -> Result<Self> {
+        let api_key = api_key.into();
+        if api_key.trim().is_empty() {
+            return Err(Error::NoApiKey);
+        }
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(TIMEOUT_SECS))
+            .read_timeout(idle)
             .user_agent(concat!("taocode/", env!("CARGO_PKG_VERSION")))
             .build()?;
         Ok(Self {

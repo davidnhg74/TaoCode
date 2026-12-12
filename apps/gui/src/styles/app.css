@@ -1395,3 +1395,11 @@ body {
 .effects__none {
   color: var(--text-tertiary);
 }
+
+/* A silence long enough to be worth reporting. Amber, not red: a model can
+   legitimately take minutes on a large prompt, and this is information, not a
+   verdict. */
+.working__quiet {
+  color: var(--warning);
+  font-size: var(--text-xs);
+}
