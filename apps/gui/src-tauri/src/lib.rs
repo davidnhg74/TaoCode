@@ -524,10 +524,11 @@ pub fn run() {
             // Reopen the last project, when it is still there. Without this
             // the composer is disabled at every launch until the user picks
             // a folder again, which is a dead text box and no explanation.
-            if let Some(p) = crate::state::GuiState::load().usable_workspace() {
-                if let Ok(ws) = taocode_core::Workspace::new(&p) {
-                    state.set_workspace(ws.root().to_path_buf());
-                }
+            if let Some(ws) = crate::state::GuiState::load()
+                .usable_workspace()
+                .and_then(|p| taocode_core::Workspace::new(&p).ok())
+            {
+                state.set_workspace(ws.root().to_path_buf());
             }
             app.manage(Arc::new(state));
             app.manage::<SessionSlot>(Arc::new(std::sync::Mutex::new(None)));
