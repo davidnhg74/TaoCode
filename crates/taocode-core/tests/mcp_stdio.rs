@@ -237,3 +237,80 @@ fn the_api_key_is_never_visible_to_a_server() {
         "ordinary variables must survive: {seen}"
     );
 }
+
+/// The client against an official MCP server, not my own fixture.
+///
+/// `#[ignore]`d and skipped unless the server is installed, because it needs
+/// npm and the network. Run it with:
+///
+/// ```sh
+/// npm install -g @modelcontextprotocol/server-filesystem
+/// cargo test -p taocode-core --test mcp_stdio -- --ignored --nocapture
+/// ```
+///
+/// This exists because every other test here runs against
+/// `tests/fixtures/mcp_server.py`, which I wrote from the same reading of the
+/// specification as the client. If that reading is wrong, the fixture and the
+/// client agree and both are wrong — which is exactly how an earlier streaming
+/// bug in this project survived a green suite. Only a server written by
+/// someone else can catch that class of error.
+#[test]
+#[ignore = "needs @modelcontextprotocol/server-filesystem installed"]
+fn the_client_works_against_an_official_mcp_server() {
+    let Some(bin) = which("mcp-server-filesystem") else {
+        eprintln!("mcp-server-filesystem not on PATH; skipped");
+        return;
+    };
+
+    let sandbox = std::env::temp_dir().join(format!("taocode-mcp-real-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&sandbox);
+    std::fs::create_dir_all(&sandbox).unwrap();
+    std::fs::write(sandbox.join("notes.txt"), "hello from a real file\n").unwrap();
+
+    let mut server = McpServer::start("files", &bin, &[sandbox.display().to_string()], &[], None)
+        .expect("the official server must start");
+
+    assert_eq!(
+        server.era,
+        Era::Modern,
+        "an SDK 2.5 server answers server/discover, so no fallback should happen"
+    );
+
+    let tools = server.list_tools().expect("tools/list");
+    assert!(
+        tools.len() > 5,
+        "expected a real tool surface, got {}",
+        tools.len()
+    );
+    let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+    assert!(
+        names.contains(&"read_text_file"),
+        "expected read_text_file among {names:?}"
+    );
+
+    let out = server
+        .call_tool(
+            "read_text_file",
+            &json!({"path": sandbox.join("notes.txt").display().to_string()}),
+            Duration::from_secs(30),
+        )
+        .expect("the call should succeed");
+    assert!(!out.is_error, "{}", out.to_text());
+    assert!(
+        out.to_text().contains("hello from a real file"),
+        "{}",
+        out.to_text()
+    );
+
+    let _ = std::fs::remove_dir_all(&sandbox);
+}
+
+/// Finds an executable on `PATH`, so the test above can skip rather than fail
+/// on a machine without it.
+fn which(name: &str) -> Option<String> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+        .map(|p| p.display().to_string())
+}

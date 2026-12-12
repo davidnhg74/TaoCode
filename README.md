@@ -35,8 +35,10 @@ Chutes API key and pay for your own inference.
 | 6 | MCP client (stdio) and subagents | **done** — HTTP transport deferred, see below |
 
 359 tests pass offline with no API key — including 14 that drive the MCP client against a
-real server process, so the protocol handling is not merely asserted against fixtures I
-wrote myself. Twelve more run against the live API when `CHUTES_API_KEY` is set, including
+real server process. One more, skipped unless you have it installed, runs against the
+official `@modelcontextprotocol/server-filesystem`: the other fixtures were written from
+the same reading of the specification as the client, so only a server written by someone
+else can catch a misreading. Twelve more run against the live API when `CHUTES_API_KEY` is set, including
 end-to-end acceptance tests — one per frontend — in which the agent fixes a real failing
 test suite.
 
@@ -90,7 +92,9 @@ reports back what it cost and whether it actually finished:
 ### MCP servers
 
 Tao Code speaks the Model Context Protocol over stdio, both the stateless 2026-07-28
-revision and the older `initialize` handshake. Which one a server uses is detected by
+revision and the older `initialize` handshake. Verified against the official
+`server-filesystem` and `server-everything` (SDK 2.5.0): 39 real tools, detected as
+modern, used correctly by the model. Which one a server uses is detected by
 probing `server/discover`; a server that answers with a recognised modern error is
 treated as modern and **not** silently downgraded.
 
@@ -165,6 +169,29 @@ Two further things, because they are not obvious:
   free text they want the model to follow. It is captured and can be displayed; it does
   not get appended to the rules that protect you. A test asserts this using a server that
   returns a prompt-injection attempt.
+
+#### Servers are not free
+
+Every enabled server's schemas sit in the prompt of **every request**, used or not.
+Measured against those two official servers on GLM-5.3:
+
+| Tool surface | Prompt tokens per request |
+|---|---|
+| 12 — built-ins plus `task` | 1,664 |
+| 28 — plus the filesystem server | 5,156 |
+| 51 — plus both servers | 8,784 |
+
+About **180–220 tokens per real tool**. Two servers quintuple the prompt. The cost line
+shows the input count for this reason:
+
+```
+$0.0022 of $5.00 · 1 requests · 8,784 in / 2 out · 99% of input served from cache
+```
+
+Caching matters more than size: in those runs the 51-tool request cost *less* than the
+28-tool one, because its prefix was already cached. Adding or removing a server
+invalidates that prefix. Enable servers deliberately and leave them alone; `enabled:
+false` is there for the rest.
 
 #### What is not implemented, said plainly
 

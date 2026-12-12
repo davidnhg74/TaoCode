@@ -228,12 +228,41 @@ used or not:
 | 6 tools | 1,744 |
 | 26 tools | 2,832 |
 
-**+1,088 tokens per request for 20 tool schemas — roughly 54 tokens each.** On a
-25-turn task that is about 27k extra prompt tokens. At GLM-5.3's rates that is
-cents, and prompt caching absorbs most of it since the schema block is a stable
-prefix. But it is linear in tool count and unavoidable, which is the argument for
-letting users enable MCP servers selectively rather than loading everything a
-server offers.
+**+1,088 tokens per request for 20 tool schemas — roughly 54 tokens each.**
+
+**That figure is wrong by 3–4x, and the error was mine.** The 20 decoys were
+schemas I wrote by hand, and I wrote them small. Measured later against real
+MCP servers (see section 6), a real tool schema costs about 180–220 tokens. The
+shape of the conclusion survives — the cost is tokens, not accuracy — but the
+magnitude does not, and anyone planning around 54 tokens per tool would be
+planning around a number I invented.
+
+## 6. What real MCP tool schemas actually cost
+
+Measured with `tao` against two official MCP servers over stdio
+(`@modelcontextprotocol/server-filesystem` 2.4.3 and `server-everything` 2.4.1,
+SDK 2.5.0), GLM-5.3, identical one-word prompt each time:
+
+| Tool surface | Prompt tokens / request | Added per tool |
+|---|---|---|
+| 12 — built-ins plus `task` | 1,664 | — |
+| 28 — plus 16 from the filesystem server | 5,156 | **218** |
+| 51 — plus 39 from both servers | 8,784 | **183** |
+
+So **two MCP servers quintuple the prompt**: 1.7k to 8.8k tokens, on every
+request, whether the model touches them or not. Real schemas carry long
+descriptions, nested property docs and annotations; my decoys carried none of
+that, which is the whole of the 4x error above.
+
+A second thing the same runs show, worth more than the token counts: cost is
+dominated by the cache, not by size. The 28-tool run cost **$0.0051** and the
+51-tool run **$0.0022** — the larger prompt was cheaper, because it hit a warm
+cache (99% vs 25%). Chutes' cache is remote and persists between processes, so
+a stable tool surface is worth more than a small one. Adding or removing a
+server invalidates the prefix and the next request pays full price.
+
+Practical consequence: enable MCP servers deliberately, and do not toggle them
+between requests. The `enabled: false` flag exists for exactly this.
 
 ### Verdict
 
@@ -241,7 +270,9 @@ server offers.
 26 tools. Two caveats that the data does not cover:
 
 - 26 tools, not 60. A user wiring up several MCP servers could pass 60 easily,
-  and nothing here says what happens there.
+  and nothing here says what happens there. Section 6 reached 51 real tools and
+  the model still selected correctly, but that was one task, not a measured
+  accuracy run.
 - One task on a 6-file repository. Tool *selection* was tested; tool
   *disambiguation* between two genuinely similar tools (two different
   file-search tools from two servers, say) was not.

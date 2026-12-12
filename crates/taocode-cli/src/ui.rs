@@ -274,18 +274,77 @@ impl Renderer {
             Some(c) => format!(" of ${c:.2}"),
             None => " (uncapped)".to_string(),
         };
-        s.dim(&format!(
-            "${:.4}{cap} · {} requests · {:.0}% of input served from cache",
+        // Token counts are shown, not just dollars, because the dollar
+        // figure alone cannot tell you *why* a session is expensive. The
+        // commonest cause is a large tool surface: every MCP server's schemas
+        // sit in the prompt of every request whether the model uses them or
+        // not, and without the input count there is no way to notice.
+        let mut line = format!(
+            "${:.4}{cap} · {} requests · {} in / {} out · {:.0}% of input served from cache",
             cost.spent_usd(),
             cost.requests(),
+            thousands(cost.prompt_tokens()),
+            thousands(cost.completion_tokens()),
             cost.cache_hit_rate() * 100.0,
-        ))
+        );
+        if cost.requests() > 0 {
+            line.push_str(&format!(
+                " · {} input tokens per request",
+                thousands(cost.prompt_tokens() / u64::from(cost.requests()))
+            ));
+        }
+        s.dim(&line)
     }
+}
+
+/// Digit grouping, so a five-figure token count is readable at a glance.
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn token_counts_are_grouped_for_reading() {
+        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(42), "42");
+        assert_eq!(thousands(1_234), "1,234");
+        assert_eq!(thousands(8_816), "8,816");
+        assert_eq!(thousands(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn the_cost_line_reports_input_size_so_a_large_tool_surface_is_visible() {
+        // A session can be expensive purely because of how many tool schemas
+        // are in the prompt. Dollars alone do not reveal that.
+        let mut cost = taocode_core::CostTracker::with_cap(Some(5.0));
+        cost.record(
+            &taocode_core::wire::Usage {
+                prompt_tokens: 8_816,
+                completion_tokens: 12,
+                total_tokens: 8_828,
+                prompt_tokens_details: taocode_core::wire::PromptDetails { cached_tokens: 0 },
+            },
+            &taocode_core::Price {
+                input_per_mtok: 1.225,
+                cache_read_per_mtok: 0.245,
+                output_per_mtok: 3.85,
+            },
+        );
+        let line = Renderer::new(Style::plain(), false).cost_summary(&cost);
+        assert!(line.contains("8,816 in"), "{line}");
+        assert!(line.contains("8,816 input tokens per request"), "{line}");
+    }
 
     #[test]
     fn plain_style_emits_no_escape_codes() {
