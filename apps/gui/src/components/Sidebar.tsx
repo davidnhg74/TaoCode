@@ -1,0 +1,112 @@
+/**
+ * Project, model, and the cost meter.
+ *
+ * The meter is here rather than tucked in Settings because it is the only
+ * continuous feedback a user gets that this app is spending their money. It
+ * shows the cap when there is one, and says plainly when there is not.
+ */
+
+import type { GuiSettings } from "../types";
+
+interface Props {
+  settings: GuiSettings;
+  sessionUsd: number;
+  cacheHitRate: number | null;
+  busy: boolean;
+  onPickFolder: () => void;
+  onOpenSettings: () => void;
+  onNewChat: () => void;
+}
+
+export function Sidebar({
+  settings,
+  sessionUsd,
+  cacheHitRate,
+  busy,
+  onPickFolder,
+  onOpenSettings,
+  onNewChat,
+}: Props) {
+  const cap = settings.spendCapUsd;
+  const pct = cap ? Math.min(100, (sessionUsd / cap) * 100) : 0;
+  const near = cap !== null && sessionUsd >= cap * 0.8;
+  const folderName = settings.workspace?.split("/").filter(Boolean).at(-1);
+
+  return (
+    <aside className="sidebar">
+      <div className="sidebar__brand">
+        <span className="sidebar__mark" aria-hidden="true">
+          &gt;_
+        </span>
+        <span className="sidebar__name">Tao Code</span>
+      </div>
+
+      <button className="picker" onClick={onPickFolder} disabled={busy}>
+        <span className="picker__label">Project</span>
+        <span className="picker__value">
+          {folderName ?? "Choose a folder…"}
+        </span>
+        {settings.workspace && (
+          <span className="picker__path" title={settings.workspace}>
+            {settings.workspace}
+          </span>
+        )}
+      </button>
+
+      <div className="sidebar__block">
+        <span className="sidebar__label">Model</span>
+        <span className="sidebar__value mono">{settings.model}</span>
+      </div>
+
+      <div className={`meter${near ? " meter--near" : ""}`}>
+        <div className="meter__top">
+          <span className="sidebar__label">This session</span>
+          <span className="meter__amount">${sessionUsd.toFixed(4)}</span>
+        </div>
+        {cap !== null ? (
+          <>
+            <div className="meter__track">
+              <div className="meter__fill" style={{ width: `${pct}%` }} />
+            </div>
+            <span className="meter__cap">
+              of ${cap.toFixed(2)} cap
+              {near && " — close to the limit"}
+            </span>
+          </>
+        ) : (
+          <span className="meter__cap meter__cap--warn">
+            No spend cap set. Nothing will stop it.
+          </span>
+        )}
+        {cacheHitRate !== null && (
+          <span className="meter__cache">
+            {Math.round(cacheHitRate * 100)}% of input served from cache
+          </span>
+        )}
+      </div>
+
+      <div className="sidebar__spacer" />
+
+      {!settings.hasKey && (
+        <button className="nudge" onClick={onOpenSettings}>
+          <strong>Add your API key</strong>
+          <span>Tao Code needs your own Chutes key to run.</span>
+        </button>
+      )}
+
+      <div className="sidebar__actions">
+        <button className="btn btn--ghost btn--wide" onClick={onNewChat} disabled={busy}>
+          New conversation
+        </button>
+        <button className="btn btn--ghost btn--wide" onClick={onOpenSettings}>
+          Settings
+        </button>
+      </div>
+
+      <p className="sidebar__fine">
+        Unofficial and independent. Not affiliated with Anthropic, Chutes,
+        Rayon Labs, or the Opentensor Foundation. You pay for your own usage.
+      </p>
+    </aside>
+  );
+}

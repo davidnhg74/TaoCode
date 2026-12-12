@@ -27,6 +27,9 @@ jobs:
       - name: Unit tests
         run: cargo test --workspace --lib
 
+      - name: Integration tests
+        run: cargo test --workspace --tests
+
       - name: Scalar metric
         run: echo "passing tests = $(./scripts/scalar.sh)"
 
@@ -36,9 +39,43 @@ jobs:
       - name: Formatting
         run: cargo fmt --all --check
 
+      # The desktop app's frontend. Checked here because a type error or a
+      # hard-coded colour in the GUI is invisible to every Rust check above,
+      # and `cargo clippy` on the Tauri crate does not compile the webview.
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: GUI dependencies
+        working-directory: apps/gui
+        run: pnpm install --frozen-lockfile
+
+      - name: GUI types
+        working-directory: apps/gui
+        run: pnpm exec tsc --noEmit
+
+      - name: GUI design tokens
+        working-directory: apps/gui
+        run: node scripts/check-literals.mjs
+
+      - name: GUI frontend build
+        working-directory: apps/gui
+        run: pnpm build
+
       - name: Confirm no API key is baked into the tree
         run: |
-          if grep -rIn --exclude-dir=.git --exclude-dir=target -E 'cpk_[A-Za-z0-9_-]{32,}' .; then
+          # node_modules and dist exist by this point and are not ours to
+          # audit; scanning them is slow and invites a false positive from a
+          # dependency's test fixture.
+          if grep -rIn --exclude-dir=.git --exclude-dir=target \
+                  --exclude-dir=node_modules --exclude-dir=dist \
+                  -E 'cpk_[A-Za-z0-9_-]{32,}' .; then
             echo "::error::a Chutes API key appears in the repository"
             exit 1
           fi

@@ -1,0 +1,116 @@
+/**
+ * Mirrors of the Rust DTOs in `src-tauri/src/dto.rs`.
+ *
+ * Hand-written rather than generated: the surface is small, and a generator
+ * would be one more build step to keep working. The Rust side is the authority
+ * — if these disagree, these are wrong.
+ *
+ * Note what is absent: there is no field anywhere in this file that holds an
+ * API key. The backend has no command that returns one.
+ */
+
+export type Risk = "read" | "write" | "execute";
+
+export type StopReasonName =
+  | "completed"
+  | "spendCap"
+  | "turnLimit"
+  | "repeatedItself"
+  | "denied";
+
+export type GuiDecision = "allow" | "allowAlways" | "deny";
+
+export interface GuiSettings {
+  baseUrl: string;
+  model: string;
+  /** Whether a key is stored. Never the key. */
+  hasKey: boolean;
+  /** Where it came from, for display: the environment wins over the keychain. */
+  keySource: string | null;
+  /** Redacted, e.g. `cpk_cc19…NP5D`. */
+  keyHint: string | null;
+  spendCapUsd: number | null;
+  maxTurns: number;
+  workspace: string | null;
+  instructions: string | null;
+  savedRules: number;
+}
+
+export interface ModelRow {
+  id: string;
+  contextLength: number;
+  maxOutput: number;
+  inputPerMtok: number;
+  cacheReadPerMtok: number;
+  outputPerMtok: number;
+  supportsTools: boolean;
+}
+
+export type GuiEvent =
+  | { kind: "turnStarted"; turn: number }
+  | { kind: "reasoning"; text: string }
+  | { kind: "text"; text: string }
+  | { kind: "toolStarted"; id: string; name: string; summary: string }
+  | { kind: "toolAutoApproved"; name: string; reason: string }
+  | { kind: "toolDenied"; name: string; summary: string }
+  | {
+      kind: "toolFinished";
+      id: string;
+      name: string;
+      output: string;
+      isError: boolean;
+    }
+  | {
+      kind: "cost";
+      turnUsd: number;
+      sessionUsd: number;
+      cacheHitRate: number;
+    }
+  | {
+      kind: "permission";
+      id: number;
+      tool: string;
+      risk: Risk;
+      summary: string;
+      /** The diff, or the exact command. Rendered verbatim. */
+      detail: string | null;
+      subject: string;
+    }
+  | {
+      kind: "finished";
+      reason: StopReasonName;
+      text: string;
+      turns: number;
+      costUsd: number;
+    }
+  | { kind: "failed"; message: string };
+
+/** What the transcript is built from. */
+export type Entry =
+  | { id: string; role: "user"; text: string }
+  | { id: string; role: "assistant"; text: string }
+  | { id: string; role: "reasoning"; text: string }
+  | {
+      id: string;
+      role: "tool";
+      name: string;
+      summary: string;
+      output: string | null;
+      isError: boolean;
+      state: "running" | "done" | "denied";
+      /** Set when the call ran without asking, with the reason why. */
+      autoReason?: string;
+    }
+  | { id: string; role: "notice"; text: string; tone: "info" | "warn" | "error" };
+
+/** Why a run stopped, in words a user can act on. */
+export const STOP_EXPLANATIONS: Record<StopReasonName, string> = {
+  completed: "Done.",
+  spendCap:
+    "Stopped: the session spend cap was reached. Raise it in Settings to continue.",
+  turnLimit:
+    "Stopped: hit the maximum number of steps without finishing. Try a narrower request.",
+  repeatedItself:
+    "Stopped: the model kept making the same call. Try rephrasing the request.",
+  denied: "Stopped: permission was refused and there was nothing else to try.",
+};

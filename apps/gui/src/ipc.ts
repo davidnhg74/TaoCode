@@ -1,0 +1,69 @@
+/**
+ * The only place that talks to Rust.
+ *
+ * Every command is wrapped in a typed function so a renamed command fails at
+ * the type level in one file rather than at runtime in several. Errors arrive
+ * as strings from the backend, which writes them for a person to read, so they
+ * are surfaced as-is rather than re-worded here.
+ */
+
+import { invoke, Channel } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import type { GuiDecision, GuiEvent, GuiSettings, ModelRow } from "./types";
+
+export const settingsGet = () => invoke<GuiSettings>("settings_get");
+
+export const settingsSet = (args: {
+  model?: string;
+  spendCapUsd?: number;
+  maxTurns?: number;
+}) => invoke<GuiSettings>("settings_set", args);
+
+/** Stores the key after the backend has checked it against the live API. */
+export const keySet = (key: string) => invoke<GuiSettings>("key_set", { key });
+
+export const keyClear = () => invoke<GuiSettings>("key_clear");
+
+export const modelsList = () => invoke<ModelRow[]>("models_list");
+
+export const workspaceSet = (path: string) =>
+  invoke<GuiSettings>("workspace_set", { path });
+
+export const sessionReset = () => invoke<GuiSettings>("session_reset");
+
+export const sessionCost = () => invoke<number>("session_cost");
+
+export const permissionRespond = (id: number, decision: GuiDecision) =>
+  invoke<boolean>("permission_respond", { id, decision });
+
+export const cancel = () => invoke<void>("cancel");
+
+/**
+ * Starts a turn. `onEvent` is called until a `finished` or `failed` arrives.
+ *
+ * A `Channel` rather than a global event: it is point-to-point, which matters
+ * when one of the payloads is a diff waiting to be approved.
+ */
+export function send(
+  prompt: string,
+  model: string | undefined,
+  onEvent: (e: GuiEvent) => void,
+): Promise<void> {
+  const channel = new Channel<GuiEvent>();
+  channel.onmessage = onEvent;
+  return invoke<void>("send", { prompt, model, onEvent: channel });
+}
+
+/** Native folder picker. Returns null if the user cancelled. */
+export async function pickFolder(): Promise<string | null> {
+  const chosen = await open({
+    directory: true,
+    multiple: false,
+    title: "Choose the project Tao Code will work in",
+  });
+  return typeof chosen === "string" ? chosen : null;
+}
+
+/** Opens a URL in the user's real browser, not in the app's webview. */
+export const openExternal = (url: string) => openUrl(url);

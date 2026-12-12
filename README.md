@@ -22,7 +22,7 @@ Chutes API key and pay for your own inference.
 
 ---
 
-## Status: the CLI works; the desktop app does not exist yet
+## Status: the CLI and the desktop app both work
 
 | Phase | What | Status |
 |---|---|---|
@@ -30,13 +30,13 @@ Chutes API key and pay for your own inference.
 | 1 | `taocode-core`: Chutes client, streaming, agent loop, cost accounting | **done** |
 | 2 | Tools (`read_file`, `list_dir`, `glob`, `grep`, `edit_file`, `write_file`, `bash`) and permissions | **done** |
 | 3 | `tao` CLI — interactive and one-shot | **done** |
-| 4 | Tauri desktop app | not started |
+| 4 | Tauri desktop app — chat, diff approval, model picker, cost meter | **done** |
 | 5 | Git & diff review, session resume | partial — `TAO.md` and settings done |
 | 6 | MCP client and subagents | not started |
 
-215 tests pass offline with no API key. Eight more run against the live API when
-`CHUTES_API_KEY` is set, including an end-to-end acceptance test in which the agent fixes
-a real failing test suite.
+235 tests pass offline with no API key. Nine more run against the live API when
+`CHUTES_API_KEY` is set, including end-to-end acceptance tests — one per frontend — in
+which the agent fixes a real failing test suite.
 
 What that acceptance test actually does, on every run: builds a Python project whose test
 fails with `AssertionError: 83.25 != 91.0`, where the traceback points at the test file but
@@ -44,7 +44,15 @@ the defect is an off-by-one two files away. The agent has to run the suite, read
 traceback, follow the call chain, and make an exact edit. Latest run: fixed in 7 turns for
 $0.0066 with an 82% cache hit rate, without touching the tests.
 
-**No GUI yet.** If you want a window, that is Phase 4 and it is not built.
+### What is not done
+
+**No MCP, no subagents** (Phase 6), and **no git tooling or session resume** (Phase 5).
+The desktop app has no terminal pane — that was deliberately cut from v0.1.
+
+The `.dmg` is not built here: `bundle_dmg.sh` drives Finder through AppleScript, which
+needs Automation permission that a terminal session does not have by default. The `.app`
+builds and runs. If you want the installer, grant your terminal **System Settings →
+Privacy & Security → Automation → Finder** and run `pnpm tauri build` again.
 
 ---
 
@@ -108,7 +116,29 @@ cargo build --release
 ./target/release/tao --help
 ```
 
-### Using it
+### The desktop app
+
+```sh
+cd apps/gui
+pnpm install
+pnpm tauri dev          # development, with hot reload
+pnpm tauri build        # produces target/release/bundle/macos/Tao Code.app
+```
+
+Open **Settings** on first run and paste your Chutes key. The app checks it against the
+live API before storing it in the macOS Keychain — the same entry `tao auth login` uses,
+so the CLI and the app share one key.
+
+The window is a sidebar and a transcript: choose a project folder, pick a model from the
+live price table, set a spend cap, and type. Every file change and every shell command
+stops the agent and shows you the exact diff or the exact command, with **Refuse**,
+**Allow once**, and **Always allow _that specific thing_**. Escape refuses. Closing the
+window refuses. A prompt nobody answers is refused automatically after 15 minutes.
+
+The sidebar carries a running cost meter against your cap, because that is the only
+continuous signal that the app is spending your money.
+
+### Using the CLI
 
 ```sh
 tao auth login                      # store your key in the system keychain

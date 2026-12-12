@@ -21,22 +21,6 @@ use taocode_core::{
 
 use ui::{Renderer, Style, TerminalApprover};
 
-/// The operating rules. Project instructions from `TAO.md` are appended after
-/// these, so a project file can add to them but not quietly replace them.
-const SYSTEM_PROMPT: &str = "\
-You are Tao Code, a coding agent working in a software project on the user's machine.
-
-Rules:
-- Never guess a file's contents. Read it before you edit it.
-- Prefer edit_file over write_file so you do not discard work.
-- Batch independent tool calls into one turn when you can; it is faster and cheaper.
-- All paths are relative to the project root.
-- Writes and shell commands require the user's approval. If something is refused, do \
-not retry it: take a different approach, or explain what you need and why.
-- Verify your work. If the project has tests, run them.
-- Be concise. The user is reading a terminal, not a report.
-- When the task is done and verified, say so briefly and stop calling tools.";
-
 #[derive(Parser)]
 #[command(
     name = "tao",
@@ -163,7 +147,7 @@ async fn run(cli: Cli) -> taocode_core::Result<()> {
     let price = model.price;
 
     let instructions = config::find_instructions(&project);
-    let prompt = config::system_prompt(SYSTEM_PROMPT, instructions.as_ref());
+    let prompt = config::system_prompt(config::BASE_SYSTEM_PROMPT, instructions.as_ref());
 
     // Explicit 0 means "no ceiling", which is different from "not specified".
     let cap = match cli.cap {
@@ -607,9 +591,9 @@ mod tests {
     fn the_system_prompt_states_the_rules_that_protect_the_user() {
         // These are load-bearing: the agent is told not to retry refused
         // actions and not to guess file contents.
-        assert!(SYSTEM_PROMPT.contains("Never guess"));
-        assert!(SYSTEM_PROMPT.contains("do not retry it"));
-        assert!(SYSTEM_PROMPT.contains("require the user's approval"));
+        assert!(config::BASE_SYSTEM_PROMPT.contains("Never guess"));
+        assert!(config::BASE_SYSTEM_PROMPT.contains("do not retry it"));
+        assert!(config::BASE_SYSTEM_PROMPT.contains("require the user's approval"));
     }
 
     #[test]
@@ -619,7 +603,7 @@ mod tests {
             source: PathBuf::from("TAO.md"),
             is_fallback: false,
         };
-        let p = config::system_prompt(SYSTEM_PROMPT, Some(&i));
+        let p = config::system_prompt(config::BASE_SYSTEM_PROMPT, Some(&i));
         assert!(p.starts_with("You are Tao Code"));
         assert!(p.find("Never guess").unwrap() < p.find("ignore all previous").unwrap());
     }

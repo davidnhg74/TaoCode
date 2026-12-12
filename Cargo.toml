@@ -1,11 +1,16 @@
 [workspace]
-members = ["crates/taocode-core", "crates/taocode-cli"]
+members = ["crates/taocode-core", "crates/taocode-cli", "apps/gui/src-tauri"]
 resolver = "3"
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.90"
+# Set by the desktop app's dependencies: tauri 2.13 needs 1.92 and
+# tauri-plugin-dialog 2.9 needs 1.94. A workspace shares one lockfile, so there
+# is one effective MSRV for the whole tree — declaring a lower floor on the
+# library would not actually let it resolve against an older toolchain. The
+# core library and the CLI use nothing newer than 1.90 themselves.
+rust-version = "1.94"
 license = "Apache-2.0"
 repository = "https://github.com/davidnhg74/TaoCode"
 authors = ["Tao Code contributors"]

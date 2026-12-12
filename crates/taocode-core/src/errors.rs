@@ -47,6 +47,12 @@ pub enum Error {
     #[error("agent loop stopped after {turns} turns without finishing")]
     TurnLimit { turns: u32 },
 
+    /// The frontend asked for the turn to stop. Not a failure: it is the
+    /// user's stop button, surfaced as an error because that is how the agent
+    /// loop unwinds out of a request it is in the middle of.
+    #[error("cancelled")]
+    Cancelled,
+
     /// The caller asked for a model the API does not list.
     #[error("unknown model {0:?}; call models::catalog() to see what is available")]
     UnknownModel(String),

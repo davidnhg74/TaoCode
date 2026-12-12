@@ -28,6 +28,28 @@ use crate::errors::{Error, Result};
 use crate::permission::RuleSet;
 
 /// Directory holding this project's Tao Code state.
+/// The base system prompt, shared by every frontend.
+///
+/// This lives in the core rather than in a frontend because several of these
+/// lines are load-bearing for safety, not style: "read it before you edit it",
+/// "do not retry it", "require the user's approval". Two frontends with two
+/// copies would drift, and the drift would be silent. `system_prompt()`
+/// appends the project's own instructions after these, so a `TAO.md` can add
+/// to them but not override them.
+pub const BASE_SYSTEM_PROMPT: &str = "\
+You are Tao Code, a coding agent working in a software project on the user's machine.
+
+Rules:
+- Never guess a file's contents. Read it before you edit it.
+- Prefer edit_file over write_file so you do not discard work.
+- Batch independent tool calls into one turn when you can; it is faster and cheaper.
+- All paths are relative to the project root.
+- Writes and shell commands require the user's approval. If something is refused, do \
+not retry it: take a different approach, or explain what you need and why.
+- Verify your work. If the project has tests, run them.
+- Be concise.
+- When the task is done and verified, say so briefly and stop calling tools.";
+
 pub const PROJECT_DIR: &str = ".tao";
 
 /// Project instruction file, and the Claude Code file fallen back to.

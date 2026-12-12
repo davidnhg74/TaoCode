@@ -1,0 +1,166 @@
+/*
+ * Design tokens. Variables only — nothing here paints anything.
+ *
+ * Every colour, size and spacing value in the app comes from this file. A
+ * literal anywhere else is a bug: it is a value that cannot be themed and
+ * cannot be changed in one place.
+ *
+ * Names describe role, not appearance: `--surface-raised`, not `--grey-800`.
+ * That is what makes a light theme a second block of the same names rather
+ * than a rewrite of every component.
+ */
+
+:root {
+  /* ---------- spacing: 4px base ---------- */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+
+  /* ---------- controls ---------- */
+  /* One height for every input, select and button, so a row of them lines up. */
+  --control-h: 32px;
+  --control-h-sm: 26px;
+  --control-pad-x: var(--space-3);
+
+  /* ---------- type ---------- */
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  --font-mono: "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-lg: 15px;
+  --text-xl: 19px;
+
+  /* Fixed, so a line occupies the same height wherever it appears. */
+  --leading-xs: 15px;
+  --leading-sm: 17px;
+  --leading-md: 20px;
+  --leading-lg: 22px;
+  --leading-xl: 26px;
+
+  --weight-normal: 400;
+  --weight-medium: 500;
+  --weight-bold: 600;
+
+  /* ---------- shape ---------- */
+  --radius-control: 6px;
+  --radius-panel: 10px;
+  --radius-bubble: 12px;
+  --border-width: 1px;
+
+  /* ---------- layout ---------- */
+  --sidebar-w: 248px;
+  --transcript-max: 760px;
+  --page-pad: var(--space-5);
+
+  /* ---------- motion ---------- */
+  /* Short. A coding tool should feel instant, not animated. */
+  --ease: cubic-bezier(0.2, 0, 0.2, 1);
+  --dur-fast: 90ms;
+  --dur: 150ms;
+
+  /* ---------- elevation ---------- */
+  --shadow-panel: 0 1px 2px rgb(0 0 0 / 0.3), 0 8px 24px rgb(0 0 0 / 0.28);
+  --shadow-modal: 0 2px 8px rgb(0 0 0 / 0.4), 0 24px 64px rgb(0 0 0 / 0.5);
+
+  /* ---------- colour: dark is the default ---------- */
+  --surface-sunken: #0e1013;
+  --surface: #14161a;
+  --surface-raised: #1b1e24;
+  --surface-overlay: #22262d;
+
+  --border: #2a2f37;
+  --border-strong: #3a414c;
+
+  --text-primary: #e6e9ee;
+  --text-secondary: #9aa3b0;
+  --text-tertiary: #6b7482;
+  --text-inverse: #0e1013;
+
+  --accent: #6ee7b7;
+  --accent-text: #0e1013;
+  --accent-dim: #2f6f5c;
+  --accent-wash: rgb(110 231 183 / 0.1);
+
+  /* Risk colours. These carry meaning, so they are named by what they mean. */
+  --risk-read: #7dd3fc;
+  --risk-write: #fbbf24;
+  --risk-execute: #f87171;
+
+  --danger: #f87171;
+  --danger-wash: rgb(248 113 113 / 0.12);
+  --warning: #fbbf24;
+  --warning-wash: rgb(251 191 36 / 0.12);
+  --success: #6ee7b7;
+
+  /* Diff colours, used for the approval view. */
+  --diff-add-text: #86efac;
+  --diff-add-bg: rgb(34 197 94 / 0.12);
+  --diff-del-text: #fca5a5;
+  --diff-del-bg: rgb(248 113 113 / 0.12);
+
+  --focus-ring: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent-dim);
+
+  /* Behind a modal. Dark enough that the dialog is unambiguously the thing
+     being acted on, since that dialog is the app's safety mechanism. */
+  --scrim: rgb(0 0 0 / 0.55);
+}
+
+/*
+ * A light theme is this same set of names with different values. Nothing
+ * outside this file changes. Not wired to a toggle yet; the app follows the
+ * system only in that it defaults to dark, which is what a terminal-adjacent
+ * tool is expected to look like.
+ */
+:root[data-theme="light"] {
+  --surface-sunken: #f4f5f7;
+  --surface: #ffffff;
+  --surface-raised: #fafbfc;
+  --surface-overlay: #ffffff;
+
+  --border: #e1e4e8;
+  --border-strong: #c9ced6;
+
+  --text-primary: #16191d;
+  --text-secondary: #596270;
+  --text-tertiary: #8a929e;
+  --text-inverse: #ffffff;
+
+  --accent: #0d7f5f;
+  --accent-text: #ffffff;
+  --accent-dim: #8ed9c2;
+  --accent-wash: rgb(13 127 95 / 0.08);
+
+  --risk-read: #0369a1;
+  --risk-write: #a16207;
+  --risk-execute: #b91c1c;
+
+  --danger: #b91c1c;
+  --danger-wash: rgb(185 28 28 / 0.08);
+  --warning: #a16207;
+  --warning-wash: rgb(161 98 7 / 0.1);
+  --success: #0d7f5f;
+
+  --diff-add-text: #14532d;
+  --diff-add-bg: rgb(34 197 94 / 0.14);
+  --diff-del-text: #7f1d1d;
+  --diff-del-bg: rgb(248 113 113 / 0.14);
+
+  --shadow-panel: 0 1px 2px rgb(0 0 0 / 0.06), 0 8px 24px rgb(0 0 0 / 0.08);
+  --shadow-modal: 0 2px 8px rgb(0 0 0 / 0.1), 0 24px 64px rgb(0 0 0 / 0.18);
+
+  --scrim: rgb(0 0 0 / 0.35);
+}
+
+/* Someone who has asked for less motion gets none of it. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0ms;
+    --dur: 0ms;
+  }
+}

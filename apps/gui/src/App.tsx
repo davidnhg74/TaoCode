@@ -1,0 +1,307 @@
+/**
+ * Wires the panes together and turns the backend's event stream into a
+ * transcript.
+ *
+ * The one piece of real logic here is event folding: the agent emits text in
+ * small deltas, and a new bubble per delta would be unreadable. Deltas are
+ * appended to the trailing assistant entry, and a new one starts only after
+ * something else (a tool call, a notice) has intervened.
+ */
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Composer } from "./components/Composer";
+import { PermissionDialog } from "./components/PermissionDialog";
+import { Settings } from "./components/Settings";
+import { Sidebar } from "./components/Sidebar";
+import { Transcript } from "./components/Transcript";
+import * as ipc from "./ipc";
+import {
+  STOP_EXPLANATIONS,
+  type Entry,
+  type GuiDecision,
+  type GuiEvent,
+  type GuiSettings,
+} from "./types";
+
+type Ask = Extract<GuiEvent, { kind: "permission" }>;
+
+let seq = 0;
+const nextId = () => `e${seq++}`;
+
+export default function App() {
+  const [settings, setSettings] = useState<GuiSettings | null>(null);
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [view, setView] = useState<"chat" | "settings">("chat");
+
+  const [entries, setEntries] = useState<Entry[]>([]);
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [ask, setAsk] = useState<Ask | null>(null);
+  const [sessionUsd, setSessionUsd] = useState(0);
+  const [cacheHitRate, setCacheHitRate] = useState<number | null>(null);
+
+  /** Reason from a `toolAutoApproved`, attached to the `toolStarted` after it. */
+  const autoReason = useRef<string | null>(null);
+
+  useEffect(() => {
+    ipc
+      .settingsGet()
+      .then(setSettings)
+      .catch((e) => setBootError(String(e)));
+  }, []);
+
+  const push = useCallback((e: Entry) => setEntries((prev) => [...prev, e]), []);
+
+  const appendText = useCallback((role: "assistant" | "reasoning", text: string) => {
+    setEntries((prev) => {
+      const last = prev.at(-1);
+      if (last && last.role === role) {
+        const updated: Entry = { ...last, text: last.text + text };
+        return [...prev.slice(0, -1), updated];
+      }
+      return [...prev, { id: nextId(), role, text }];
+    });
+  }, []);
+
+  const onEvent = useCallback(
+    (e: GuiEvent) => {
+      switch (e.kind) {
+        case "turnStarted":
+          break;
+        case "text":
+          appendText("assistant", e.text);
+          break;
+        case "reasoning":
+          appendText("reasoning", e.text);
+          break;
+        case "toolAutoApproved":
+          autoReason.current = e.reason;
+          break;
+        case "toolStarted": {
+          const reason = autoReason.current;
+          autoReason.current = null;
+          setEntries((prev) => [
+            ...prev,
+            {
+              id: e.id,
+              role: "tool",
+              name: e.name,
+              summary: e.summary,
+              output: null,
+              isError: false,
+              state: "running",
+              ...(reason ? { autoReason: reason } : {}),
+            },
+          ]);
+          break;
+        }
+        case "toolFinished":
+          setEntries((prev) =>
+            prev.map((x) =>
+              x.role === "tool" && x.id === e.id
+                ? { ...x, output: e.output, isError: e.isError, state: "done" }
+                : x,
+            ),
+          );
+          break;
+        case "toolDenied":
+          setEntries((prev) => {
+            const i = prev.findLastIndex(
+              (x) => x.role === "tool" && x.name === e.name && x.state === "running",
+            );
+            if (i === -1) {
+              return [
+                ...prev,
+                {
+                  id: nextId(),
+                  role: "tool",
+                  name: e.name,
+                  summary: e.summary,
+                  output: null,
+                  isError: false,
+                  state: "denied",
+                },
+              ];
+            }
+            const copy = [...prev];
+            copy[i] = { ...(copy[i] as Extract<Entry, { role: "tool" }>), state: "denied" };
+            return copy;
+          });
+          break;
+        case "cost":
+          setSessionUsd(e.sessionUsd);
+          setCacheHitRate(e.cacheHitRate);
+          break;
+        case "permission":
+          setAsk(e);
+          break;
+        case "finished":
+          setAsk(null);
+          setBusy(false);
+          setSessionUsd(e.costUsd);
+          if (e.reason !== "completed") {
+            push({
+              id: nextId(),
+              role: "notice",
+              text: STOP_EXPLANATIONS[e.reason],
+              tone: e.reason === "spendCap" ? "warn" : "info",
+            });
+          }
+          break;
+        case "failed":
+          setAsk(null);
+          setBusy(false);
+          push({ id: nextId(), role: "notice", text: e.message, tone: "error" });
+          break;
+      }
+    },
+    [appendText, push],
+  );
+
+  async function onSend() {
+    const prompt = draft.trim();
+    if (!prompt || !settings) return;
+    setDraft("");
+    setBusy(true);
+    push({ id: nextId(), role: "user", text: prompt });
+    try {
+      await ipc.send(prompt, undefined, onEvent);
+    } catch (e) {
+      setBusy(false);
+      push({ id: nextId(), role: "notice", text: String(e), tone: "error" });
+    }
+  }
+
+  async function onDecide(decision: GuiDecision) {
+    const current = ask;
+    setAsk(null);
+    if (!current) return;
+    try {
+      await ipc.permissionRespond(current.id, decision);
+      if (decision === "allowAlways") {
+        // A new standing rule exists; reflect it in the sidebar's counts.
+        setSettings(await ipc.settingsGet());
+      }
+    } catch (e) {
+      push({ id: nextId(), role: "notice", text: String(e), tone: "error" });
+    }
+  }
+
+  async function onStop() {
+    try {
+      await ipc.cancel();
+      push({
+        id: nextId(),
+        role: "notice",
+        text: "Stopping. A request already in flight will finish — those tokens are already being billed.",
+        tone: "info",
+      });
+    } catch (e) {
+      push({ id: nextId(), role: "notice", text: String(e), tone: "error" });
+    }
+  }
+
+  async function onPickFolder() {
+    const path = await ipc.pickFolder();
+    if (!path) return;
+    try {
+      setSettings(await ipc.workspaceSet(path));
+      setEntries([]);
+      setSessionUsd(0);
+      setCacheHitRate(null);
+    } catch (e) {
+      push({ id: nextId(), role: "notice", text: String(e), tone: "error" });
+    }
+  }
+
+  async function onNewChat() {
+    try {
+      setSettings(await ipc.sessionReset());
+      setEntries([]);
+      setSessionUsd(0);
+      setCacheHitRate(null);
+    } catch (e) {
+      push({ id: nextId(), role: "notice", text: String(e), tone: "error" });
+    }
+  }
+
+  if (bootError) {
+    return (
+      <div className="boot boot--error">
+        <h1>Tao Code could not start</h1>
+        <p>{bootError}</p>
+      </div>
+    );
+  }
+  if (!settings) {
+    return <div className="boot">Starting…</div>;
+  }
+
+  const blocked = !settings.hasKey || !settings.workspace;
+  const placeholder = !settings.hasKey
+    ? "Add your Chutes API key in Settings first."
+    : !settings.workspace
+      ? "Choose a project folder first."
+      : "Ask for a change, or describe a bug. Enter sends, Shift+Enter for a new line.";
+
+  return (
+    <div className="app">
+      <Sidebar
+        settings={settings}
+        sessionUsd={sessionUsd}
+        cacheHitRate={cacheHitRate}
+        busy={busy}
+        onPickFolder={onPickFolder}
+        onOpenSettings={() => setView("settings")}
+        onNewChat={onNewChat}
+      />
+
+      <main className="main">
+        {view === "settings" ? (
+          <Settings
+            settings={settings}
+            onSettings={setSettings}
+            onClose={() => setView("chat")}
+          />
+        ) : (
+          <>
+            {entries.length === 0 && (
+              <div className="welcome">
+                <h1 className="welcome__title">Tao Code</h1>
+                <p className="welcome__lede">
+                  A coding agent that runs on Chutes, with your own API key.
+                </p>
+                <ul className="welcome__list">
+                  <li>
+                    It reads files freely, and asks before every file change and
+                    every shell command.
+                  </li>
+                  <li>
+                    You will see the exact diff or the exact command before it
+                    happens.
+                  </li>
+                  <li>
+                    Work on a project you have committed. It can get things
+                    wrong.
+                  </li>
+                </ul>
+              </div>
+            )}
+            <Transcript entries={entries} busy={busy} />
+            <Composer
+              value={draft}
+              onChange={setDraft}
+              onSend={onSend}
+              onStop={onStop}
+              busy={busy}
+              disabled={blocked}
+              placeholder={placeholder}
+            />
+          </>
+        )}
+      </main>
+
+      {ask && <PermissionDialog ask={ask} onDecide={onDecide} />}
+    </div>
+  );
+}

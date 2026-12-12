@@ -1,0 +1,352 @@
+//! Tao Code desktop app: a thin shell over `taocode-core`.
+//!
+//! Everything that decides anything — the agent loop, the tools, the
+//! permission rules, the cost arithmetic — is in the core crate, which the CLI
+//! drives too. This crate does three things and no more: map core types to
+//! shapes the webview can read (`dto`), hold the bookkeeping that lets a click
+//! answer a synchronous prompt (`state`), and run a turn on its own thread
+//! (`session`).
+//!
+//! That split is why the GUI and the CLI cannot disagree about whether `bash`
+//! needs approval: neither of them is where that is decided.
+//!
+//! ## The key
+//!
+//! The API key is stored in the macOS Keychain under the same entry the CLI
+//! uses, so `tao auth login` and the Settings pane are two doors to one place.
+//! It never crosses the IPC boundary outward: no command returns it, and
+//! [`dto::GuiSettings`] has no field that could carry it — only `hasKey` and a
+//! redacted hint. The webview cannot read the key even if it is compromised.
+
+mod dto;
+mod session;
+mod state;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use tauri::ipc::Channel;
+use tauri::{Manager, State};
+
+use dto::{GuiDecision, GuiEvent, GuiSettings, ModelRow};
+use session::Session;
+use state::AppState;
+use taocode_core::config::Settings;
+use taocode_core::{DEFAULT_MODEL, secrets};
+
+/// Shared slot holding the live conversation. See `session.rs`.
+type SessionSlot = Arc<std::sync::Mutex<Option<Session>>>;
+
+/// Errors cross IPC as strings. The core's messages are already written for a
+/// person to read — including the actionable hints on a 401 or a 402 — so
+/// they are passed through rather than re-worded.
+type CmdResult<T> = std::result::Result<T, String>;
+
+fn to_msg(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+/// Reads the current state: where it will send, which model, whether a key
+/// exists, and what the chosen project contributes.
+fn load_settings(state: &AppState, slot: &SessionSlot) -> GuiSettings {
+    let workspace = state.workspace_path();
+
+    // A malformed settings file is an error in the core, because it holds
+    // permission rules and silently resetting them would hand back authority
+    // the user never granted. Here there is nowhere to report it mid-read, so
+    // fall back to defaults and let `settings_set` surface the real error.
+    let settings = workspace
+        .as_deref()
+        .map(Settings::load)
+        .transpose()
+        .unwrap_or_default()
+        .unwrap_or_default();
+
+    let (key_source, key_hint) = match secrets::resolve() {
+        Ok(k) => {
+            let src = match k.source {
+                secrets::KeySource::Environment => "CHUTES_API_KEY environment variable",
+                secrets::KeySource::Keychain => "macOS Keychain",
+            };
+            (Some(src.to_string()), Some(k.redacted()))
+        }
+        Err(_) => (None, None),
+    };
+
+    let instructions = workspace
+        .as_deref()
+        .and_then(taocode_core::config::find_instructions)
+        .map(|i| i.source.display().to_string());
+
+    let saved_rules = slot
+        .lock()
+        .expect("session lock poisoned")
+        .as_ref()
+        .map(Session::saved_rules)
+        .unwrap_or_else(|| {
+            ["bash", "edit_file", "write_file"]
+                .iter()
+                .map(|t| settings.permissions.for_tool(t).len())
+                .sum()
+        });
+
+    GuiSettings {
+        base_url: settings
+            .base_url
+            .clone()
+            .unwrap_or_else(|| taocode_core::client::DEFAULT_BASE_URL.to_string()),
+        model: settings
+            .model
+            .clone()
+            .unwrap_or_else(|| DEFAULT_MODEL.to_string()),
+        has_key: key_source.is_some(),
+        key_source,
+        key_hint,
+        spend_cap_usd: settings.spend_cap_usd,
+        max_turns: settings
+            .max_turns
+            .unwrap_or(taocode_core::agent::DEFAULT_MAX_TURNS),
+        workspace: workspace.map(|p| p.display().to_string()),
+        instructions,
+        saved_rules,
+    }
+}
+
+#[tauri::command]
+fn settings_get(state: State<'_, Arc<AppState>>, slot: State<'_, SessionSlot>) -> GuiSettings {
+    load_settings(&state, &slot)
+}
+
+/// Saves the model, cap and turn limit into the project's `.tao/settings.json`.
+///
+/// Refuses without a project, because there would be nowhere to write and
+/// writing to a global location would silently change every other project.
+#[tauri::command]
+fn settings_set(
+    state: State<'_, Arc<AppState>>,
+    slot: State<'_, SessionSlot>,
+    model: Option<String>,
+    spend_cap_usd: Option<f64>,
+    max_turns: Option<u32>,
+) -> CmdResult<GuiSettings> {
+    let root = state
+        .workspace_path()
+        .ok_or("choose a project folder first — settings are saved inside it, in .tao/")?;
+
+    let mut settings = Settings::load(&root).map_err(to_msg)?;
+    if let Some(m) = model.as_deref() {
+        let m = m.trim();
+        if m.is_empty() {
+            return Err("a model id is needed".into());
+        }
+        settings.model = Some(m.to_string());
+    }
+    // An explicit 0 means "no ceiling". That is a different statement from
+    // "unspecified", so it is honoured rather than treated as unset.
+    settings.spend_cap_usd = match spend_cap_usd {
+        Some(c) if c <= 0.0 => None,
+        Some(c) => Some(c),
+        None => settings.spend_cap_usd,
+    };
+    if let Some(n) = max_turns {
+        if n == 0 {
+            return Err("a turn limit of 0 would stop before doing anything".into());
+        }
+        settings.max_turns = Some(n);
+    }
+    settings.save(&root).map_err(to_msg)?;
+
+    // The model or the cap changed, so the live conversation's prices and
+    // ceiling are stale. Drop it; the next message starts a fresh session.
+    *slot.lock().expect("session lock poisoned") = None;
+    Ok(load_settings(&state, &slot))
+}
+
+/// Stores the user's own Chutes API key, after checking it works.
+///
+/// The check is a real call to `/v1/models`. Storing an unverified key means
+/// the user finds out it is wrong at the end of their first request, by which
+/// point they are looking at an error instead of the field they just filled in.
+#[tauri::command]
+async fn key_set(
+    state: State<'_, Arc<AppState>>,
+    slot: State<'_, SessionSlot>,
+    key: String,
+) -> CmdResult<GuiSettings> {
+    let cleaned = secrets::validate_shape(&key).map_err(to_msg)?;
+
+    let base_url = state
+        .workspace_path()
+        .and_then(|r| Settings::load(&r).ok())
+        .and_then(|s| s.base_url)
+        .unwrap_or_else(|| taocode_core::client::DEFAULT_BASE_URL.to_string());
+
+    let client = taocode_core::ChutesClient::new(&base_url, cleaned.clone()).map_err(to_msg)?;
+    client
+        .catalog()
+        .await
+        .map_err(|e| format!("that key did not work: {e}"))?;
+
+    secrets::store(&cleaned).map_err(to_msg)?;
+    *slot.lock().expect("session lock poisoned") = None;
+    Ok(load_settings(&state, &slot))
+}
+
+#[tauri::command]
+fn key_clear(
+    state: State<'_, Arc<AppState>>,
+    slot: State<'_, SessionSlot>,
+) -> CmdResult<GuiSettings> {
+    secrets::forget().map_err(to_msg)?;
+    *slot.lock().expect("session lock poisoned") = None;
+    Ok(load_settings(&state, &slot))
+}
+
+/// The model picker's rows, with live prices from the API.
+#[tauri::command]
+async fn models_list(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<ModelRow>> {
+    let key = secrets::resolve().map_err(to_msg)?;
+    let base_url = state
+        .workspace_path()
+        .and_then(|r| Settings::load(&r).ok())
+        .and_then(|s| s.base_url)
+        .unwrap_or_else(|| taocode_core::client::DEFAULT_BASE_URL.to_string());
+    let client = taocode_core::ChutesClient::new(&base_url, key.expose()).map_err(to_msg)?;
+    let catalog = client.catalog().await.map_err(to_msg)?;
+    Ok(catalog
+        .for_picker()
+        .into_iter()
+        .map(ModelRow::from_info)
+        .collect())
+}
+
+/// Chooses the project the agent acts on.
+#[tauri::command]
+fn workspace_set(
+    state: State<'_, Arc<AppState>>,
+    slot: State<'_, SessionSlot>,
+    path: String,
+) -> CmdResult<GuiSettings> {
+    let p = PathBuf::from(&path);
+    if !p.is_dir() {
+        return Err(format!("{path} is not a folder"));
+    }
+    // Resolve through the core so the app and the agent agree on what the root
+    // is, symlinks included.
+    let ws = taocode_core::Workspace::new(&p).map_err(|e| e.0)?;
+    state.set_workspace(ws.root().to_path_buf());
+    *slot.lock().expect("session lock poisoned") = None;
+    Ok(load_settings(&state, &slot))
+}
+
+/// Starts a turn. Events arrive on `on_event` until a `finished` or `failed`.
+#[tauri::command]
+async fn send(
+    state: State<'_, Arc<AppState>>,
+    slot: State<'_, SessionSlot>,
+    prompt: String,
+    model: Option<String>,
+    on_event: Channel<GuiEvent>,
+) -> CmdResult<()> {
+    if prompt.trim().is_empty() {
+        return Err("nothing to send".into());
+    }
+    let root = state
+        .workspace_path()
+        .ok_or("choose a project folder first — the agent needs to know what it is working on")?;
+
+    if !state.try_start() {
+        return Err("a turn is already running".into());
+    }
+
+    // From here on every early return must release the run lock, or the app
+    // refuses every later message.
+    let existing = slot.lock().expect("session lock poisoned").take();
+    let session = match existing {
+        Some(s) if !s.is_stale(&root, model.as_deref()) => s,
+        _ => match Session::build(&root, model.as_deref(), state.cancel.clone()).await {
+            Ok(s) => s,
+            Err(e) => {
+                state.finish();
+                return Err(to_msg(e));
+            }
+        },
+    };
+
+    session::spawn_turn(
+        Arc::clone(&state),
+        Arc::clone(&slot),
+        session,
+        prompt,
+        on_event,
+    );
+    Ok(())
+}
+
+/// Answers a permission prompt. `false` means the prompt was already settled.
+#[tauri::command]
+fn permission_respond(state: State<'_, Arc<AppState>>, id: u64, decision: GuiDecision) -> bool {
+    state.pending.answer(id, decision.into())
+}
+
+/// Stops the running turn at the next boundary.
+///
+/// Not instant, and says so in the UI: a request already in flight finishes,
+/// because its tokens are already being paid for. Outstanding prompts are
+/// denied immediately so nothing stays parked.
+#[tauri::command]
+fn cancel(state: State<'_, Arc<AppState>>) {
+    state.cancel.store(true, Ordering::SeqCst);
+    state.pending.deny_all();
+}
+
+/// Starts a new conversation, keeping the project and the settings.
+#[tauri::command]
+fn session_reset(
+    state: State<'_, Arc<AppState>>,
+    slot: State<'_, SessionSlot>,
+) -> CmdResult<GuiSettings> {
+    if state.running.load(Ordering::SeqCst) {
+        return Err("stop the running turn first".into());
+    }
+    *slot.lock().expect("session lock poisoned") = None;
+    Ok(load_settings(&state, &slot))
+}
+
+/// What the session has spent so far, for the meter.
+#[tauri::command]
+fn session_cost(slot: State<'_, SessionSlot>) -> f64 {
+    slot.lock()
+        .expect("session lock poisoned")
+        .as_ref()
+        .map(Session::cost_usd)
+        .unwrap_or(0.0)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            app.manage(Arc::new(AppState::default()));
+            app.manage::<SessionSlot>(Arc::new(std::sync::Mutex::new(None)));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            settings_get,
+            settings_set,
+            key_set,
+            key_clear,
+            models_list,
+            workspace_set,
+            send,
+            permission_respond,
+            cancel,
+            session_reset,
+            session_cost,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Tao Code");
+}
