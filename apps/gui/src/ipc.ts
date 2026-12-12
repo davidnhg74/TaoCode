@@ -10,7 +10,14 @@
 import { invoke, Channel } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import type { GuiDecision, GuiEvent, GuiSettings, ModelRow } from "./types";
+import type {
+  GuiDecision,
+  GuiEvent,
+  GuiSettings,
+  ModelRow,
+  ResumedSession,
+  SessionRow,
+} from "./types";
 
 export const settingsGet = () => invoke<GuiSettings>("settings_get");
 
@@ -31,6 +38,16 @@ export const workspaceSet = (path: string) =>
   invoke<GuiSettings>("workspace_set", { path });
 
 export const sessionReset = () => invoke<GuiSettings>("session_reset");
+
+export const sessionsList = () => invoke<SessionRow[]>("sessions_list");
+
+/** Reopens a saved conversation. The system prompt is rebuilt, not restored. */
+export const sessionResume = (id: string) =>
+  invoke<ResumedSession>("session_resume", { id });
+
+/** Deletes one saved conversation and returns what is left. */
+export const sessionDelete = (id: string) =>
+  invoke<SessionRow[]>("session_delete", { id });
 
 /** Turns permission prompts off, or back on, for this session only. */
 export const setBypass = (on: boolean) =>

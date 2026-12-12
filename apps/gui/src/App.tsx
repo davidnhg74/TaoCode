@@ -10,12 +10,14 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Composer } from "./components/Composer";
+import { History } from "./components/History";
 import { PermissionDialog } from "./components/PermissionDialog";
 import { Settings } from "./components/Settings";
 import { Sidebar } from "./components/Sidebar";
 import { Transcript } from "./components/Transcript";
 import * as ipc from "./ipc";
 import { suggestedFilename, toMarkdown } from "./transcript";
+import type { SessionRow } from "./types";
 import {
   STOP_EXPLANATIONS,
   type Entry,
@@ -32,7 +34,8 @@ const nextId = () => `e${seq++}`;
 export default function App() {
   const [settings, setSettings] = useState<GuiSettings | null>(null);
   const [bootError, setBootError] = useState<string | null>(null);
-  const [view, setView] = useState<"chat" | "settings">("chat");
+  const [view, setView] = useState<"chat" | "settings" | "history">("chat");
+  const [sessions, setSessions] = useState<SessionRow[]>([]);
 
   const [entries, setEntries] = useState<Entry[]>([]);
   const [draft, setDraft] = useState("");
@@ -230,6 +233,47 @@ export default function App() {
     }
   }
 
+  const openHistory = useCallback(() => {
+    void ipc
+      .sessionsList()
+      .then(setSessions)
+      .then(() => setView("history"))
+      .catch((e: unknown) => {
+        push({
+          id: nextId(),
+          role: "notice",
+          text: "Could not list saved conversations: " + String(e),
+          tone: "error",
+        });
+      });
+  }, [push]);
+
+  const onResume = useCallback(
+    (id: string) => {
+      void ipc
+        .sessionResume(id)
+        .then((r) => {
+          // Replaces the window's conversation wholesale. Appending would
+          // show one conversation as the continuation of another.
+          setEntries(r.entries);
+          setSettings(r.settings);
+          setSessionUsd(r.costUsd);
+          setCacheHitRate(null);
+          setView("chat");
+        })
+        .catch((e: unknown) => {
+          push({
+            id: nextId(),
+            role: "notice",
+            text: "Could not reopen that conversation: " + String(e),
+            tone: "error",
+          });
+          setView("chat");
+        });
+    },
+    [push],
+  );
+
   const onSaveCode = useCallback(
     (code: string, lang: string | null) => {
       void ipc.saveAs(suggestedFilename(lang), code).catch((e: unknown) => {
@@ -297,12 +341,21 @@ export default function App() {
         onPickFolder={onPickFolder}
         onOpenSettings={() => setView("settings")}
         onNewChat={onNewChat}
+        onOpenHistory={openHistory}
         onSaveTranscript={onSaveTranscript}
         canSaveTranscript={entries.length > 0}
       />
 
       <main className="main">
-        {view === "settings" ? (
+        {view === "history" ? (
+          <History
+            rows={sessions}
+            onRows={setSessions}
+            onResume={onResume}
+            busy={busy}
+            onClose={() => setView("chat")}
+          />
+        ) : view === "settings" ? (
           <Settings
             settings={settings}
             onSettings={setSettings}

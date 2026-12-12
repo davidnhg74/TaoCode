@@ -48,6 +48,24 @@ export interface ModelRow {
   supportsTools: boolean;
 }
 
+/** One saved conversation. */
+export interface SessionRow {
+  id: string;
+  label: string;
+  model: string;
+  /** Already worded by the backend, e.g. "3 minutes ago". */
+  age: string;
+  updatedUnix: number;
+  costUsd: number;
+  exchanges: number;
+}
+
+export interface ResumedSession {
+  settings: GuiSettings;
+  entries: Entry[];
+  costUsd: number;
+}
+
 export type GuiEvent =
   /** The app speaking, not the model — a server that was not started, say. */
   | { kind: "notice"; text: string }

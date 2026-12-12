@@ -259,6 +259,12 @@ did for everything before, and it is never wrong, only plain.
 
 Conversations are saved to `.tao/sessions/` after every exchange — including one that
 failed on the network or stopped on the spend cap, which is exactly when you want it.
+Both frontends write the same format, so a conversation started in the desktop app can
+be resumed with `tao -c`, and the other way round.
+
+In the desktop app, **Conversations…** in the sidebar lists them with the first thing
+you asked, how long ago, how many exchanges and what it cost. **Resume** reopens one;
+**Delete…** removes it, asking once first.
 
 ```sh
 tao sessions                 # what can be resumed, newest first
@@ -268,7 +274,9 @@ tao --resume <id>            # resume a specific one
 ```
 
 Those files contain the conversation, which includes excerpts of whatever the agent
-read: source, config, command output. They are a local cache, not something to commit,
+read: source, config, command output. Deleting one is therefore the only way to get
+that content off disk, which is why the desktop app offers it. They are a local cache,
+not something to commit,
 so Tao Code writes a `.tao/.gitignore` excluding them the first time it saves one. An
 existing `.gitignore` is never modified.
 

@@ -29,7 +29,7 @@ use std::sync::atomic::Ordering;
 use tauri::ipc::Channel;
 use tauri::{Manager, State};
 
-use dto::{GuiDecision, GuiEvent, GuiSettings, ModelRow};
+use dto::{GuiDecision, GuiEvent, GuiSettings, ModelRow, ResumedSession, SessionRow};
 use session::Session;
 use state::AppState;
 use taocode_core::config::Settings;
@@ -267,21 +267,24 @@ async fn send(
     let existing = slot.lock().expect("session lock poisoned").take();
     let session = match existing {
         Some(s) if !s.is_stale(&root, model.as_deref(), bypass) => s,
-        _ => match Session::build(&root, model.as_deref(), state.cancel.clone(), bypass).await {
-            Ok(s) => {
-                // Said once, when the session is built. Silence about a server
-                // that was blocked or failed would leave the user wondering
-                // why the agent cannot do what they expected.
-                for note in &s.mcp_notes {
-                    let _ = on_event.send(GuiEvent::notice(note));
+        _ => {
+            match Session::build(&root, model.as_deref(), state.cancel.clone(), bypass, None).await
+            {
+                Ok(s) => {
+                    // Said once, when the session is built. Silence about a server
+                    // that was blocked or failed would leave the user wondering
+                    // why the agent cannot do what they expected.
+                    for note in &s.mcp_notes {
+                        let _ = on_event.send(GuiEvent::notice(note));
+                    }
+                    s
                 }
-                s
+                Err(e) => {
+                    state.finish();
+                    return Err(to_msg(e));
+                }
             }
-            Err(e) => {
-                state.finish();
-                return Err(to_msg(e));
-            }
-        },
+        }
     };
 
     session::spawn_turn(
@@ -387,6 +390,87 @@ fn set_bypass(
     Ok(load_settings(&state, &slot))
 }
 
+/// Every saved conversation in this project, newest first.
+#[tauri::command]
+fn sessions_list(state: State<'_, Arc<AppState>>) -> Vec<SessionRow> {
+    let Some(root) = state.workspace_path() else {
+        return Vec::new();
+    };
+    taocode_core::session::list(&root)
+        .into_iter()
+        .map(SessionRow::from_summary)
+        .collect()
+}
+
+/// Reopens a saved conversation and makes it the live session.
+///
+/// The system prompt is **not** restored from the file. It is rebuilt from the
+/// project's current `TAO.md` and this build's rules, so a project whose
+/// instructions changed — or a Tao Code that gained a safety rule — does not
+/// keep running under the old ones.
+#[tauri::command]
+async fn session_resume(
+    state: State<'_, Arc<AppState>>,
+    slot: State<'_, SessionSlot>,
+    id: String,
+) -> CmdResult<ResumedSession> {
+    if state.running.load(Ordering::SeqCst) {
+        return Err("stop the running turn first".into());
+    }
+    let root = state
+        .workspace_path()
+        .ok_or("choose a project folder first")?;
+
+    let record = taocode_core::session::SessionRecord::load(&root, &id).map_err(to_msg)?;
+    let entries = dto::entries_from_messages(&record.messages);
+    let bypass = state.bypass.load(Ordering::SeqCst);
+
+    let session = Session::build(&root, None, state.cancel.clone(), bypass, Some(record))
+        .await
+        .map_err(to_msg)?;
+    let cost_usd = session.cost_usd();
+    *slot.lock().expect("session lock poisoned") = Some(session);
+
+    Ok(ResumedSession {
+        settings: load_settings(&state, &slot),
+        entries,
+        cost_usd,
+    })
+}
+
+/// Deletes one saved conversation.
+///
+/// Sessions hold excerpts of whatever the agent read — source, configuration,
+/// command output — so this is the only way to get that content off disk.
+/// Deleting the one that is currently open also clears it from the window,
+/// otherwise the next message would write the file straight back.
+#[tauri::command]
+fn session_delete(
+    state: State<'_, Arc<AppState>>,
+    slot: State<'_, SessionSlot>,
+    id: String,
+) -> CmdResult<Vec<SessionRow>> {
+    if state.running.load(Ordering::SeqCst) {
+        return Err("stop the running turn first".into());
+    }
+    let root = state
+        .workspace_path()
+        .ok_or("choose a project folder first")?;
+
+    taocode_core::session::delete(&root, &id).map_err(to_msg)?;
+
+    let mut guard = slot.lock().expect("session lock poisoned");
+    if guard.as_ref().is_some_and(|s| s.record.id == id) {
+        *guard = None;
+    }
+    drop(guard);
+
+    Ok(taocode_core::session::list(&root)
+        .into_iter()
+        .map(SessionRow::from_summary)
+        .collect())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -411,6 +495,9 @@ pub fn run() {
             session_cost,
             save_text,
             set_bypass,
+            sessions_list,
+            session_resume,
+            session_delete,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Tao Code");

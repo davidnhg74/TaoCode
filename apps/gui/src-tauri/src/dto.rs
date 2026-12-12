@@ -343,3 +343,266 @@ mod tests {
         assert_eq!(Decision::from(GuiDecision::Deny), Decision::Deny);
     }
 }
+
+/// One saved conversation, for the history list.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRow {
+    pub id: String,
+    /// The first thing the user asked, shortened. An id is not something
+    /// anyone recognises.
+    pub label: String,
+    pub model: String,
+    /// "3 minutes ago", already worded, so the webview does not have to agree
+    /// with the backend about what a timestamp means.
+    pub age: String,
+    pub updated_unix: u64,
+    pub cost_usd: f64,
+    pub exchanges: usize,
+}
+
+impl SessionRow {
+    pub fn from_summary(s: taocode_core::SessionSummary) -> Self {
+        Self {
+            age: taocode_core::session::relative_age(s.updated_unix),
+            id: s.id,
+            label: s.label,
+            model: s.model,
+            updated_unix: s.updated_unix,
+            cost_usd: s.cost_usd,
+            exchanges: s.user_turns,
+        }
+    }
+}
+
+/// A conversation handed back to the webview for display.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumedSession {
+    pub settings: GuiSettings,
+    pub entries: Vec<TranscriptEntry>,
+    pub cost_usd: f64,
+}
+
+/// One line of a restored transcript.
+///
+/// Mirrors the frontend's `Entry` union. Reasoning is not here because it is
+/// never persisted: it is not a claim the agent made and it is long.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "role", rename_all = "camelCase")]
+pub enum TranscriptEntry {
+    User {
+        id: String,
+        text: String,
+    },
+    Assistant {
+        id: String,
+        text: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Tool {
+        id: String,
+        name: String,
+        summary: String,
+        output: Option<String>,
+        is_error: bool,
+        state: String,
+    },
+}
+
+/// Rebuilds a displayable transcript from a stored conversation.
+///
+/// The stored form is what the model sees: a tool call and its result are two
+/// separate messages, linked by id. The transcript shows them as one row, so
+/// results are matched back to their calls here.
+///
+/// A result with no matching call is dropped rather than shown loose: it would
+/// appear as output with nothing to explain where it came from.
+pub fn entries_from_messages(messages: &[taocode_core::wire::Message]) -> Vec<TranscriptEntry> {
+    use taocode_core::wire::Role;
+
+    let mut out: Vec<TranscriptEntry> = Vec::new();
+    // Where each tool call landed in `out`, so its result can fill it in.
+    let mut slot: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut n = 0usize;
+    let mut next_id = || {
+        n += 1;
+        format!("r{n}")
+    };
+
+    for m in messages {
+        match m.role {
+            Role::System => {}
+            Role::User => {
+                if let Some(text) = &m.content {
+                    out.push(TranscriptEntry::User {
+                        id: next_id(),
+                        text: text.clone(),
+                    });
+                }
+            }
+            Role::Assistant => {
+                if let Some(text) = m.content.as_ref().filter(|t| !t.trim().is_empty()) {
+                    out.push(TranscriptEntry::Assistant {
+                        id: next_id(),
+                        text: text.clone(),
+                    });
+                }
+                for call in &m.tool_calls {
+                    slot.insert(call.id.clone(), out.len());
+                    out.push(TranscriptEntry::Tool {
+                        id: next_id(),
+                        name: call.function.name.clone(),
+                        // The summary a tool writes is not stored, only the
+                        // arguments the model sent. Showing those is honest
+                        // about what is actually known.
+                        summary: summarise_args(&call.function.arguments),
+                        output: None,
+                        is_error: false,
+                        state: "done".into(),
+                    });
+                }
+            }
+            Role::Tool => {
+                let Some(id) = &m.tool_call_id else { continue };
+                let Some(&at) = slot.get(id) else { continue };
+                if let Some(TranscriptEntry::Tool {
+                    output, is_error, ..
+                }) = out.get_mut(at)
+                {
+                    let text = m.content.clone().unwrap_or_default();
+                    // The loop writes refusals and failures into the result
+                    // text; this is the only signal left once it is stored.
+                    *is_error = text.starts_with("DENIED:") || text.starts_with("error:");
+                    *output = Some(text);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A one-line rendering of a tool call's arguments.
+fn summarise_args(raw: &str) -> String {
+    const MAX: usize = 120;
+    let compact = match serde_json::from_str::<serde_json::Value>(raw) {
+        Ok(serde_json::Value::Object(map)) => map
+            .iter()
+            .map(|(k, v)| match v {
+                serde_json::Value::String(s) => format!("{k}: {s}"),
+                other => format!("{k}: {other}"),
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+        _ => raw.to_string(),
+    };
+    let one_line = compact.replace('\n', " ");
+    if one_line.chars().count() > MAX {
+        let mut s: String = one_line.chars().take(MAX - 1).collect();
+        s.push('…');
+        s
+    } else {
+        one_line
+    }
+}
+
+#[cfg(test)]
+mod transcript_tests {
+    use super::*;
+    use taocode_core::wire::{FunctionCall, Message, ToolCall};
+
+    fn call(id: &str, name: &str, args: &str) -> ToolCall {
+        ToolCall {
+            id: id.into(),
+            r#type: "function".into(),
+            function: FunctionCall {
+                name: name.into(),
+                arguments: args.into(),
+            },
+        }
+    }
+
+    #[test]
+    fn a_conversation_round_trips_into_displayable_entries() {
+        let messages = vec![
+            Message::user("fix the bug"),
+            Message::assistant(
+                None,
+                vec![call("c1", "read_file", r#"{"path":"src/a.py"}"#)],
+            ),
+            Message::tool_result("c1", "file contents"),
+            Message::assistant(Some("Found it.".into()), vec![]),
+        ];
+        let entries = entries_from_messages(&messages);
+        assert_eq!(entries.len(), 3);
+        assert!(matches!(&entries[0], TranscriptEntry::User { text, .. } if text == "fix the bug"));
+        match &entries[1] {
+            TranscriptEntry::Tool {
+                name,
+                summary,
+                output,
+                ..
+            } => {
+                assert_eq!(name, "read_file");
+                assert_eq!(summary, "path: src/a.py");
+                assert_eq!(output.as_deref(), Some("file contents"));
+            }
+            other => panic!("expected a tool row, got {other:?}"),
+        }
+        assert!(
+            matches!(&entries[2], TranscriptEntry::Assistant { text, .. } if text == "Found it.")
+        );
+    }
+
+    #[test]
+    fn the_system_message_never_appears() {
+        // It is not persisted, but a restored transcript must not show it
+        // even if one arrives: it is instructions, not conversation.
+        let entries =
+            entries_from_messages(&[Message::system("you are an agent"), Message::user("hello")]);
+        assert_eq!(entries.len(), 1);
+    }
+
+    #[test]
+    fn a_refusal_is_restored_as_an_error_row() {
+        let messages = vec![
+            Message::assistant(None, vec![call("c1", "bash", r#"{"command":"rm -rf /"}"#)]),
+            Message::tool_result("c1", "DENIED: the user refused permission"),
+        ];
+        match &entries_from_messages(&messages)[0] {
+            TranscriptEntry::Tool { is_error, .. } => assert!(is_error),
+            other => panic!("expected a tool row, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_result_with_no_matching_call_is_dropped() {
+        // It would otherwise render as output with nothing explaining it.
+        let entries = entries_from_messages(&[Message::tool_result("ghost", "orphan output")]);
+        assert!(entries.is_empty());
+    }
+
+    #[test]
+    fn an_assistant_turn_that_only_called_tools_adds_no_empty_bubble() {
+        let messages = vec![Message::assistant(
+            Some("  ".into()),
+            vec![call("c1", "glob", "{}")],
+        )];
+        let entries = entries_from_messages(&messages);
+        assert_eq!(entries.len(), 1);
+        assert!(matches!(entries[0], TranscriptEntry::Tool { .. }));
+    }
+
+    #[test]
+    fn a_long_argument_list_is_shortened_for_one_line() {
+        let long = format!(r#"{{"command":"{}"}}"#, "x".repeat(400));
+        let s = summarise_args(&long);
+        assert!(s.chars().count() <= 120, "{}", s.chars().count());
+        assert!(s.ends_with('…'));
+    }
+
+    #[test]
+    fn arguments_that_are_not_an_object_are_shown_as_written() {
+        assert_eq!(summarise_args("not json"), "not json");
+    }
+}

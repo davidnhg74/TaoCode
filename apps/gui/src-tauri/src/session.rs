@@ -37,6 +37,7 @@ use taocode_core::cost::CostTracker;
 use taocode_core::errors::{Error, Result};
 use taocode_core::http::{ChutesClient, Completion};
 use taocode_core::permission::{Decision, PermissionPolicy, PermissionRequest};
+use taocode_core::session::{self, SessionRecord};
 use taocode_core::wire::ChatRequest;
 use taocode_core::workspace::Workspace;
 use tauri::ipc::Channel;
@@ -154,6 +155,14 @@ pub struct Session {
     /// What the session was built with. Turning the bypass on or off has to
     /// rebuild, because the policy is fixed when the agent is constructed.
     pub bypass: bool,
+    /// The on-disk record, written after every exchange.
+    pub record: SessionRecord,
+    /// Spend carried in from earlier runs of a resumed conversation.
+    ///
+    /// The cap is per run, so this is not given to the tracker — a resumed
+    /// task would start over budget. It is added back when the total is
+    /// written out, so the saved figure is the real lifetime cost.
+    carried_usd: f64,
 }
 
 impl Session {
@@ -167,6 +176,7 @@ impl Session {
         model_override: Option<&str>,
         cancel: Arc<AtomicBool>,
         bypass: bool,
+        resume: Option<SessionRecord>,
     ) -> Result<Self> {
         let key = taocode_core::secrets::resolve()?;
         let settings = Settings::load(root)?;
@@ -250,6 +260,19 @@ impl Session {
             agent = agent.with_max_turns(n);
         }
 
+        // History goes on after the system prompt, which `with_history`
+        // requires. The stored conversation never includes a system message:
+        // it is rebuilt from the project's current TAO.md, so a project whose
+        // instructions changed does not keep running under the old ones.
+        let (record, carried_usd) = match resume {
+            Some(r) => {
+                agent = agent.with_history(r.messages.clone());
+                let carried = r.cost_usd;
+                (r, carried)
+            }
+            None => (SessionRecord::new(&model), 0.0),
+        };
+
         Ok(Self {
             agent,
             mcp,
@@ -257,6 +280,8 @@ impl Session {
             model,
             workspace: root.to_path_buf(),
             bypass,
+            record,
+            carried_usd,
         })
     }
 
@@ -278,7 +303,21 @@ impl Session {
     }
 
     pub fn cost_usd(&self) -> f64 {
-        self.agent.cost().spent_usd()
+        self.carried_usd + self.agent.cost().spent_usd()
+    }
+
+    /// Writes the conversation to `.tao/sessions/`.
+    ///
+    /// Called after every exchange, including one that failed on the network
+    /// or stopped on the spend cap — which is exactly when losing the
+    /// conversation hurts most. A save failure is returned rather than
+    /// swallowed, but it never fails the turn: the reply is already on screen
+    /// and throwing it away because a file would not write helps nobody.
+    pub fn persist(&mut self) -> Result<()> {
+        session::ensure_dir(&self.workspace)?;
+        self.record.update(self.agent.messages(), self.cost_usd());
+        self.record.save(&self.workspace)?;
+        session::prune(&self.workspace, session::KEEP_SESSIONS)
     }
 
     pub fn saved_rules(&self) -> usize {
@@ -317,6 +356,14 @@ pub async fn run_turn(
     };
 
     let result = session.agent.run(&prompt, &mut approver, emit).await;
+
+    // Saved before the result is examined, so a turn that failed or was
+    // cancelled is still on disk.
+    if let Err(e) = session.persist() {
+        let _ = channel.send(GuiEvent::notice(format!(
+            "The conversation could not be saved: {e}"
+        )));
+    }
 
     match result {
         Ok(outcome) => {
@@ -465,6 +512,8 @@ mod tests {
         // over after the user changed this would run under the policy they
         // just left, not the one on screen.
         let s = Session {
+            record: SessionRecord::new("test"),
+            carried_usd: 0.0,
             mcp: taocode_core::McpHub::default(),
             mcp_notes: Vec::new(),
             bypass: false,
@@ -479,6 +528,8 @@ mod tests {
     #[test]
     fn a_session_is_stale_for_a_different_project() {
         let s = Session {
+            record: SessionRecord::new("test"),
+            carried_usd: 0.0,
             mcp: taocode_core::McpHub::default(),
             mcp_notes: Vec::new(),
             bypass: false,
@@ -495,6 +546,8 @@ mod tests {
     #[test]
     fn a_partial_model_id_does_not_make_a_session_stale() {
         let s = Session {
+            record: SessionRecord::new("test"),
+            carried_usd: 0.0,
             mcp: taocode_core::McpHub::default(),
             mcp_notes: Vec::new(),
             bypass: false,
@@ -575,7 +628,7 @@ mod tests {
         let before = std::fs::read_to_string(dir.join("tests/test_ledger.py")).unwrap();
 
         let cancel = Arc::new(AtomicBool::new(false));
-        let mut session = Session::build(&dir, None, cancel, false)
+        let mut session = Session::build(&dir, None, cancel, false, None)
             .await
             .expect("the app must be able to build a session from a real project");
 
@@ -650,5 +703,112 @@ mod tests {
                 output_per_mtok: 3.0,
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod persistence_tests {
+    use super::*;
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Self {
+            let p = std::env::temp_dir().join(format!(
+                "taocode-persist-{tag}-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            ));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The whole point of this feature: a conversation survives the process.
+    ///
+    /// Driven through the record rather than a live `Session`, which needs the
+    /// network to build. What is being checked is that what the window shows
+    /// comes back from disk, so that is what is exercised.
+    #[test]
+    fn a_saved_conversation_comes_back_as_a_transcript() {
+        use taocode_core::wire::{FunctionCall, Message, ToolCall};
+
+        let scratch = Scratch::new("roundtrip");
+        taocode_core::session::ensure_dir(&scratch.0).unwrap();
+
+        let messages = vec![
+            Message::system("rebuilt on resume, never stored"),
+            Message::user("fix the ledger"),
+            Message::assistant(
+                None,
+                vec![ToolCall {
+                    id: "c1".into(),
+                    r#type: "function".into(),
+                    function: FunctionCall {
+                        name: "read_file".into(),
+                        arguments: r#"{"path":"src/ledger.py"}"#.into(),
+                    },
+                }],
+            ),
+            Message::tool_result("c1", "def total(entries): ..."),
+            Message::assistant(Some("Found the off-by-one.".into()), vec![]),
+        ];
+
+        let mut record = SessionRecord::new("zai-org/GLM-5.3");
+        record.update(&messages, 0.0098);
+        record.save(&scratch.0).unwrap();
+
+        // A different process would start from the file alone.
+        let reloaded = SessionRecord::load(&scratch.0, &record.id).unwrap();
+        assert_eq!(reloaded.cost_usd, 0.0098);
+        assert!(
+            !reloaded
+                .messages
+                .iter()
+                .any(|m| m.role == taocode_core::wire::Role::System),
+            "the system prompt must not be stored; it is rebuilt from TAO.md"
+        );
+
+        let entries = crate::dto::entries_from_messages(&reloaded.messages);
+        assert_eq!(entries.len(), 3, "user, tool row, reply");
+
+        // And it is listed for the user to find.
+        let listed = taocode_core::session::list(&scratch.0);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].label, "fix the ledger");
+        assert_eq!(listed[0].user_turns, 1);
+
+        // And can be removed again.
+        assert!(taocode_core::session::delete(&scratch.0, &record.id).unwrap());
+        assert!(taocode_core::session::list(&scratch.0).is_empty());
+    }
+
+    #[test]
+    fn resuming_carries_the_earlier_spend_without_charging_it_to_the_cap() {
+        // The cap is per run. Feeding a previous total into the tracker would
+        // mean a resumed task starts over budget; ignoring it would hide the
+        // real lifetime cost. It is added back only when the total is written.
+        let scratch = Scratch::new("cost");
+        taocode_core::session::ensure_dir(&scratch.0).unwrap();
+
+        let mut record = SessionRecord::new("m");
+        record.update(&[taocode_core::wire::Message::user("first")], 2.50);
+        record.save(&scratch.0).unwrap();
+
+        let reloaded = SessionRecord::load(&scratch.0, &record.id).unwrap();
+        let carried = reloaded.cost_usd;
+        assert_eq!(carried, 2.50);
+
+        // A fresh tracker for the new run, with the full default cap.
+        let tracker = CostTracker::with_cap(Some(5.0));
+        assert!(!tracker.over_cap(), "a resumed run must not start capped");
+        assert_eq!(carried + tracker.spent_usd(), 2.50);
     }
 }

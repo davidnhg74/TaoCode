@@ -210,6 +210,27 @@ pub struct SessionSummary {
     pub user_turns: usize,
 }
 
+/// Removes one saved conversation. Returns whether there was one.
+///
+/// Sessions hold excerpts of whatever the agent read — source, configuration,
+/// command output — so being able to delete one is not a convenience, it is
+/// the only way to get that content off disk.
+///
+/// The id is validated the same way [`SessionRecord::load`] validates it. It
+/// reaches this function from a UI and must never be able to name a path
+/// outside the sessions directory.
+pub fn delete(project_root: &Path, id: &str) -> Result<bool> {
+    if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains("..") {
+        return Err(Error::Malformed(format!("not a session id: {id:?}")));
+    }
+    let path = sessions_dir(project_root).join(format!("{id}.json"));
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Every readable session, newest first.
 ///
 /// A file that will not parse is skipped rather than failing the listing: one
@@ -282,6 +303,71 @@ pub fn relative_age(unix: u64) -> String {
         60..=3599 => format!("{}m ago", secs / 60),
         3600..=86_399 => format!("{}h ago", secs / 3600),
         _ => format!("{}d ago", secs / 86_400),
+    }
+}
+
+#[cfg(test)]
+mod delete_tests {
+    use super::*;
+
+    struct Tmp(PathBuf);
+
+    impl Tmp {
+        fn new(tag: &str) -> Self {
+            let p = std::env::temp_dir().join(format!(
+                "taocode-del-{tag}-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            ));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn deleting_removes_the_file_and_says_it_did() {
+        let t = Tmp::new("ok");
+        let mut r = SessionRecord::new("m");
+        r.update(&[Message::user("hello")], 0.0);
+        r.save(&t.0).unwrap();
+        assert!(r.path(&t.0).exists());
+
+        assert!(delete(&t.0, &r.id).unwrap());
+        assert!(!r.path(&t.0).exists());
+        assert!(!delete(&t.0, &r.id).unwrap(), "already gone");
+    }
+
+    #[test]
+    fn a_deleted_session_leaves_the_others_alone() {
+        let t = Tmp::new("others");
+        let mut a = SessionRecord::new("m");
+        a.update(&[Message::user("first")], 0.0);
+        a.save(&t.0).unwrap();
+        let mut b = SessionRecord::new("m");
+        b.update(&[Message::user("second")], 0.0);
+        b.save(&t.0).unwrap();
+
+        delete(&t.0, &a.id).unwrap();
+        let left = list(&t.0);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].id, b.id);
+    }
+
+    #[test]
+    fn an_id_that_could_escape_the_directory_is_refused() {
+        // This id arrives from a UI. A traversal here would delete an
+        // arbitrary file on the user's disk.
+        let t = Tmp::new("escape");
+        for bad in ["../../etc/passwd", "a/b", "..", "", "x\\y"] {
+            assert!(delete(&t.0, bad).is_err(), "{bad:?} should be refused");
+        }
     }
 }
 

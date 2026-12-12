@@ -16,6 +16,7 @@ interface Props {
   onPickFolder: () => void;
   onOpenSettings: () => void;
   onNewChat: () => void;
+  onOpenHistory: () => void;
   onSaveTranscript: () => void;
   /** False when there is nothing worth saving yet. */
   canSaveTranscript: boolean;
@@ -29,6 +30,7 @@ export function Sidebar({
   onPickFolder,
   onOpenSettings,
   onNewChat,
+  onOpenHistory,
   onSaveTranscript,
   canSaveTranscript,
 }: Props) {
@@ -102,6 +104,14 @@ export function Sidebar({
       <div className="sidebar__actions">
         <button className="btn btn--ghost btn--wide" onClick={onNewChat} disabled={busy}>
           New conversation
+        </button>
+        <button
+          className="btn btn--ghost btn--wide"
+          onClick={onOpenHistory}
+          disabled={busy}
+          title="Reopen or delete a saved conversation"
+        >
+          Conversations…
         </button>
         <button
           className="btn btn--ghost btn--wide"
