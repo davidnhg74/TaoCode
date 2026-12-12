@@ -1,5 +1,9 @@
 import { describe, expect, test } from "vitest";
-import { suggestedFilename, toMarkdown } from "./transcript";
+import {
+  suggestedFilename,
+  toMarkdown,
+  transcriptFilename,
+} from "./transcript";
 import type { Entry } from "./types";
 
 const meta = { model: "zai-org/GLM-5.3", workspace: "/p", costUsd: 0.0098, when: new Date("2026-01-02T03:04:05Z") };
@@ -76,5 +80,46 @@ describe("transcript export", () => {
     const md = toMarkdown([], meta);
     expect(md).toContain("# Tao Code transcript");
     expect(md.endsWith("\n")).toBe(true);
+  });
+});
+
+describe("transcriptFilename", () => {
+  const when = new Date(2026, 11, 12, 14, 7);
+
+  test("carries the project and the time, so two saves do not collide", () => {
+    // The point: a constant name makes the Save dialog ask "replace?" every
+    // time, and that is how a transcript gets lost.
+    expect(transcriptFilename("/Users/me/code/ledger", when)).toBe(
+      "ledger-2026-12-12-1407.md",
+    );
+  });
+
+  test("falls back when no project is open", () => {
+    expect(transcriptFilename(null, when)).toBe("tao-code-2026-12-12-1407.md");
+    expect(transcriptFilename("", when)).toBe("tao-code-2026-12-12-1407.md");
+  });
+
+  test("pads single-digit months, days, hours and minutes", () => {
+    expect(transcriptFilename("/p/app", new Date(2026, 0, 3, 9, 5))).toBe(
+      "app-2026-01-03-0905.md",
+    );
+  });
+
+  test("replaces characters that are awkward in a filename", () => {
+    expect(transcriptFilename("/Users/me/my project (old)", when)).toBe(
+      "my-project-old-2026-12-12-1407.md",
+    );
+  });
+
+  test("caps a very long folder name", () => {
+    const name = transcriptFilename("/x/" + "a".repeat(200), when);
+    expect(name.length).toBeLessThan(64);
+    expect(name.endsWith("-2026-12-12-1407.md")).toBe(true);
+  });
+
+  test("ignores a trailing slash on the workspace", () => {
+    expect(transcriptFilename("/Users/me/code/ledger/", when)).toBe(
+      "ledger-2026-12-12-1407.md",
+    );
   });
 });

@@ -220,12 +220,28 @@ false` is there for the rest.
 
 ### Reading and keeping what the agent writes
 
+While a turn is running, the conversation shows what the agent is doing right
+now — the running tool's own summary, or "Thinking" between calls — next to a
+spinner and the elapsed time. The elapsed time is the useful part: a spinner
+only proves the window is alive, while a number that keeps climbing past what
+the task should take is the signal to press **Stop**. After 45 seconds it says
+so. The spinner holds still if your system is set to reduce motion.
+
 Replies are rendered as Markdown — headings, lists, block quotes and fenced
 code with its language. Each reply has **Copy markdown**, which copies the raw
 source rather than the rendered text, so pasting into an editor or an issue
 reproduces what the model actually wrote. Each code block has **Copy** and
 **Save as…**, and the sidebar has **Save transcript…**, which writes the whole
 conversation — including tool calls and their output — to a Markdown file.
+
+A saved transcript is named for the project and the time it was saved —
+`ledger-2026-12-12-1407.md` — so saving twice keeps both. Overwriting an older
+one means typing its name, which is the right way round for the one action
+here that cannot be undone.
+
+Note that this is a separate thing from the conversation history above. History
+is automatic and is for resuming work; a transcript is a manual export, for
+sending to someone or keeping outside the app.
 
 Saving goes through the native save dialog. That dialog *is* the consent step:
 you choose the location and the system asks about overwriting. For code that

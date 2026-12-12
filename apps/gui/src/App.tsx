@@ -16,7 +16,11 @@ import { Settings } from "./components/Settings";
 import { Sidebar } from "./components/Sidebar";
 import { Transcript } from "./components/Transcript";
 import * as ipc from "./ipc";
-import { suggestedFilename, toMarkdown } from "./transcript";
+import {
+  suggestedFilename,
+  toMarkdown,
+  transcriptFilename,
+} from "./transcript";
 import type { SessionRow } from "./types";
 import {
   STOP_EXPLANATIONS,
@@ -36,6 +40,7 @@ export default function App() {
   const [bootError, setBootError] = useState<string | null>(null);
   const [view, setView] = useState<"chat" | "settings" | "history">("chat");
   const [sessions, setSessions] = useState<SessionRow[]>([]);
+  const [turnStartedAt, setTurnStartedAt] = useState<number | null>(null);
 
   const [entries, setEntries] = useState<Entry[]>([]);
   const [draft, setDraft] = useState("");
@@ -146,6 +151,7 @@ export default function App() {
         case "finished":
           setAsk(null);
           setBusy(false);
+          setTurnStartedAt(null);
           setSessionUsd(e.costUsd);
           if (e.reason !== "completed") {
             push({
@@ -159,6 +165,7 @@ export default function App() {
         case "failed":
           setAsk(null);
           setBusy(false);
+          setTurnStartedAt(null);
           push({ id: nextId(), role: "notice", text: e.message, tone: "error" });
           break;
       }
@@ -171,11 +178,13 @@ export default function App() {
     if (!prompt || !settings) return;
     setDraft("");
     setBusy(true);
+    setTurnStartedAt(Date.now());
     push({ id: nextId(), role: "user", text: prompt });
     try {
       await ipc.send(prompt, undefined, onEvent);
     } catch (e) {
       setBusy(false);
+      setTurnStartedAt(null);
       push({ id: nextId(), role: "notice", text: String(e), tone: "error" });
     }
   }
@@ -315,7 +324,8 @@ export default function App() {
       workspace: settings.workspace,
       costUsd: sessionUsd,
     });
-    void ipc.saveAs("tao-code-transcript.md", md).catch((e: unknown) => {
+    void ipc
+      .saveAs(transcriptFilename(settings.workspace), md).catch((e: unknown) => {
       push({
         id: nextId(),
         role: "notice",
@@ -455,7 +465,8 @@ export default function App() {
                 </ul>
               </div>
             )}
-            <Transcript entries={entries} busy={busy} onSaveCode={onSaveCode} />
+            <Transcript
+          turnStartedAt={turnStartedAt} entries={entries} busy={busy} onSaveCode={onSaveCode} />
             <Composer
               value={draft}
               onChange={setDraft}

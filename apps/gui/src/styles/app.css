@@ -442,8 +442,7 @@ body {
   white-space: pre;
 }
 
-.tool__spinner,
-.working__dot {
+.tool__spinner {
   flex: none;
   width: var(--space-2);
   height: var(--space-2);
@@ -1223,4 +1222,34 @@ body {
 .plan-banner__mark {
   color: var(--plan);
   flex: none;
+}
+
+/* ---------- the running indicator ---------- */
+
+.working__glyph {
+  color: var(--accent);
+  font-family: var(--font-mono);
+  /* Braille cells render small; at body size the motion is easy to miss,
+     which defeats the point of having it. */
+  font-size: var(--text-lg);
+  line-height: 1;
+  /* Braille frames are all one cell, so the row never reflows as it spins. */
+  flex: none;
+}
+
+.working__label {
+  color: var(--text-secondary);
+}
+
+.working__time {
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+/* Appears only once the wait is long enough to be worth questioning. */
+.working__hint {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  opacity: 0.8;
 }
