@@ -113,6 +113,8 @@ impl Pending {
 
 /// Everything the commands share.
 pub struct AppState {
+    /// Set when the user has turned off permission prompts for this run.
+    pub bypass: AtomicBool,
     /// The project the agent acts on. `None` until the user picks one, and the
     /// app refuses to run without it rather than defaulting to somewhere
     /// surprising like `/` or the app bundle.
@@ -129,6 +131,8 @@ pub struct AppState {
 impl Default for AppState {
     fn default() -> Self {
         Self {
+            // Off at every launch, deliberately. See the field's docs.
+            bypass: AtomicBool::new(false),
             workspace: Mutex::new(None),
             pending: Arc::new(Pending::new()),
             cancel: Arc::new(AtomicBool::new(false)),

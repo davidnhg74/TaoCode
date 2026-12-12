@@ -310,6 +310,26 @@ export default function App() {
           />
         ) : (
           <>
+            {settings.bypassPermissions && (
+              <div className="bypass-banner" role="status">
+                <span className="bypass-banner__mark">!</span>
+                <span>
+                  Permission prompts are off. The agent edits files and runs
+                  shell commands without asking.
+                </span>
+                <span className="bypass-banner__spacer" />
+                <button
+                  type="button"
+                  className="ghost ghost--sm"
+                  disabled={busy}
+                  onClick={() => {
+                    void ipc.setBypass(false).then(setSettings);
+                  }}
+                >
+                  Turn back on
+                </button>
+              </div>
+            )}
             {entries.length === 0 && (
               <div className="welcome">
                 <h1 className="welcome__title">Tao Code</h1>
@@ -317,14 +337,24 @@ export default function App() {
                   A coding agent that runs on Chutes, with your own API key.
                 </p>
                 <ul className="welcome__list">
-                  <li>
-                    It reads files freely, and asks before every file change and
-                    every shell command.
-                  </li>
-                  <li>
-                    You will see the exact diff or the exact command before it
-                    happens.
-                  </li>
+                  {settings.bypassPermissions ? (
+                    <li>
+                      Permission prompts are off for this session. It changes
+                      files and runs commands without asking, and you will not
+                      see them first.
+                    </li>
+                  ) : (
+                    <>
+                      <li>
+                        It reads files freely, and asks before every file change
+                        and every shell command.
+                      </li>
+                      <li>
+                        You will see the exact diff or the exact command before
+                        it happens.
+                      </li>
+                    </>
+                  )}
                   <li>
                     Work on a project you have committed. It can get things
                     wrong.

@@ -34,6 +34,8 @@ export interface GuiSettings {
   workspace: string | null;
   instructions: string | null;
   savedRules: number;
+  /** Every permission prompt is being skipped for this session. */
+  bypassPermissions: boolean;
 }
 
 export interface ModelRow {

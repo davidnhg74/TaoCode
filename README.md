@@ -60,6 +60,23 @@ $0.0066 with an 82% cache hit rate, without touching the tests.
 | `task` | automatic — the subagent it spawns can only read |
 | `mcp__<server>__<tool>` | **always asks**, every time, until you say "always allow" for that one tool |
 
+"Always allow" is narrower than it sounds, deliberately: it remembers **that
+one file** for an edit, and **that exact command** for `bash`. It is not a
+blanket grant, so allowing `cargo test` does not allow `cargo build`. Rules are
+kept in `.tao/settings.json`.
+
+If that is too much clicking, both frontends can turn the prompts off
+entirely — `tao --dangerously-skip-permissions` on the command line, or
+**Settings → Permission prompts → Skip every permission prompt** in the desktop
+app. While it is on, a red banner sits above the conversation and the welcome
+text stops claiming the agent will ask you first, because it will not.
+
+In the desktop app that switch is **session state, not a setting**: it is never
+written to `.tao/settings.json` and it is off again when you relaunch. A mode
+that disables the only safety mechanism should not be something you turned on
+last month and forgot. It also cannot be changed while a turn is running, since
+the policy is fixed when the agent starts.
+
 There is deliberately **no tool for `git reset`, `checkout`, `clean`, `rebase` or
 `push`**. Those are reachable through `bash`, where you see the literal command and
 have to approve it. A named, schema-described `git_reset` would make destroying

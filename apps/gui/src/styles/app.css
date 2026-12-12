@@ -1063,3 +1063,56 @@ body {
   padding: 0 var(--space-2);
   font-size: var(--text-xs);
 }
+
+/* ---------- the permission bypass ---------- */
+
+.toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  cursor: pointer;
+  font-size: var(--text-sm);
+  line-height: var(--leading-md);
+}
+
+.toggle input {
+  margin: 2px 0 0;
+  accent-color: var(--danger);
+  flex: none;
+}
+
+/* Stated in the colour that means danger everywhere else in this app, because
+   this is the one setting that turns the safety mechanism off. */
+.warn-inline {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--danger);
+  border-radius: var(--radius-control);
+  background: var(--danger-wash);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-md);
+}
+
+/* While prompts are off this sits above the transcript, on every turn. A mode
+   this consequential must not be invisible once the Settings pane is closed. */
+.bypass-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--page-pad);
+  border-bottom: var(--border-width) solid var(--danger);
+  background: var(--danger-wash);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+}
+
+.bypass-banner__mark {
+  color: var(--danger);
+  font-weight: var(--weight-bold);
+}
+
+.bypass-banner__spacer {
+  flex: 1;
+}

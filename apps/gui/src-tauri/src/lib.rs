@@ -110,6 +110,7 @@ fn load_settings(state: &AppState, slot: &SessionSlot) -> GuiSettings {
         workspace: workspace.map(|p| p.display().to_string()),
         instructions,
         saved_rules,
+        bypass_permissions: state.bypass.load(Ordering::SeqCst),
     }
 }
 
@@ -262,10 +263,11 @@ async fn send(
 
     // From here on every early return must release the run lock, or the app
     // refuses every later message.
+    let bypass = state.bypass.load(Ordering::SeqCst);
     let existing = slot.lock().expect("session lock poisoned").take();
     let session = match existing {
-        Some(s) if !s.is_stale(&root, model.as_deref()) => s,
-        _ => match Session::build(&root, model.as_deref(), state.cancel.clone()).await {
+        Some(s) if !s.is_stale(&root, model.as_deref(), bypass) => s,
+        _ => match Session::build(&root, model.as_deref(), state.cancel.clone(), bypass).await {
             Ok(s) => {
                 // Said once, when the session is built. Silence about a server
                 // that was blocked or failed would leave the user wondering
@@ -360,6 +362,31 @@ fn save_text(path: String, contents: String) -> CmdResult<()> {
     std::fs::write(&path, contents).map_err(|e| format!("could not write {path}: {e}"))
 }
 
+/// Turns every permission prompt off, or back on, for this session.
+///
+/// This is the app's only safety mechanism, so the rules around it are:
+///
+/// * It is **not** written to `.tao/settings.json` and does not survive a
+///   relaunch. A mode that disables the prompts should not be something a
+///   user switched on last month and has forgotten about.
+/// * It cannot be changed while a turn is running, because the policy is
+///   fixed when the agent is built and flipping it mid-turn would mean the
+///   setting on screen did not match the one in force.
+/// * Changing it marks the session stale, so the next message rebuilds the
+///   agent with the policy the user actually chose.
+#[tauri::command]
+fn set_bypass(
+    state: State<'_, Arc<AppState>>,
+    slot: State<'_, SessionSlot>,
+    on: bool,
+) -> CmdResult<GuiSettings> {
+    if state.running.load(Ordering::SeqCst) {
+        return Err("stop the running turn before changing this".into());
+    }
+    state.bypass.store(on, Ordering::SeqCst);
+    Ok(load_settings(&state, &slot))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -383,6 +410,7 @@ pub fn run() {
             session_reset,
             session_cost,
             save_text,
+            set_bypass,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Tao Code");

@@ -46,6 +46,13 @@ pub struct GuiSettings {
     /// How many saved permission rules exist, so the user can see that the
     /// app has standing permission it was granted earlier.
     pub saved_rules: usize,
+    /// Whether every permission prompt is being skipped for this session.
+    ///
+    /// Session state, not a setting: it is deliberately absent from
+    /// `.tao/settings.json` and resets when the app is relaunched. A mode that
+    /// turns off the app's only safety mechanism should not be something the
+    /// user can leave on months ago and forget about.
+    pub bypass_permissions: bool,
 }
 
 /// One row of the model picker.
@@ -264,6 +271,7 @@ mod tests {
     #[test]
     fn settings_serialise_as_camel_case_and_carry_no_key_field() {
         let s = GuiSettings {
+            bypass_permissions: false,
             base_url: "https://llm.chutes.ai/v1".into(),
             model: "zai-org/GLM-5.3".into(),
             has_key: true,

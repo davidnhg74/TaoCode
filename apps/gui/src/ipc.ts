@@ -32,6 +32,10 @@ export const workspaceSet = (path: string) =>
 
 export const sessionReset = () => invoke<GuiSettings>("session_reset");
 
+/** Turns permission prompts off, or back on, for this session only. */
+export const setBypass = (on: boolean) =>
+  invoke<GuiSettings>("set_bypass", { on });
+
 export const sessionCost = () => invoke<number>("session_cost");
 
 export const permissionRespond = (id: number, decision: GuiDecision) =>

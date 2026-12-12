@@ -60,6 +60,9 @@ export function Settings({ settings, onSettings, onClose }: Props) {
   const [turns, setTurns] = useState(String(settings.maxTurns));
   const [saveError, setSaveError] = useState<string | null>(null);
 
+  const [bypassBusy, setBypassBusy] = useState(false);
+  const [bypassError, setBypassError] = useState<string | null>(null);
+
   const envKey = settings.keySource?.includes("environment") ?? false;
 
   useEffect(() => {
@@ -261,6 +264,56 @@ export function Settings({ settings, onSettings, onClose }: Props) {
         </section>
 
         {/* ---------------- limits ---------------- */}
+        <section className="card">
+          <h2 className="card__title">Permission prompts</h2>
+          <p className="card__lede">
+            By default the agent asks before every file change and every shell
+            command, and shows you exactly what it will do.
+          </p>
+
+          <label className="toggle">
+            <input
+              type="checkbox"
+              checked={settings.bypassPermissions}
+              onChange={(e) => {
+                const on = e.currentTarget.checked;
+                setBypassBusy(true);
+                setBypassError(null);
+                ipc
+                  .setBypass(on)
+                  .then(onSettings)
+                  .catch((err: unknown) => setBypassError(String(err)))
+                  .finally(() => setBypassBusy(false));
+              }}
+              disabled={bypassBusy}
+            />
+            <span>
+              <strong>Skip every permission prompt</strong>
+              <span className="dim">
+                {" "}
+                — the agent edits files and runs shell commands without asking.
+              </span>
+            </span>
+          </label>
+
+          {bypassError && <p className="field__error">{bypassError}</p>}
+
+          {settings.bypassPermissions && (
+            <p className="warn-inline">
+              Prompts are off. Nothing will stop a mistaken edit or a destructive
+              command, and you will not see either before it happens. Work on
+              code you have committed.
+            </p>
+          )}
+
+          <p className="card__foot">
+            This is not saved and switches off when you quit, so it cannot be
+            left on and forgotten. “Always allow” in a prompt is the narrower
+            option: it remembers that one file, or that exact command, and is
+            kept in <code>.tao/settings.json</code>.
+          </p>
+        </section>
+
         <section className="card">
           <h2 className="card__title">Limits</h2>
           <div className="grid2">

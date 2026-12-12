@@ -151,6 +151,9 @@ pub struct Session {
     /// and a different project has different files and different rules.
     pub model: String,
     pub workspace: PathBuf,
+    /// What the session was built with. Turning the bypass on or off has to
+    /// rebuild, because the policy is fixed when the agent is constructed.
+    pub bypass: bool,
 }
 
 impl Session {
@@ -163,6 +166,7 @@ impl Session {
         root: &Path,
         model_override: Option<&str>,
         cancel: Arc<AtomicBool>,
+        bypass: bool,
     ) -> Result<Self> {
         let key = taocode_core::secrets::resolve()?;
         let settings = Settings::load(root)?;
@@ -229,9 +233,14 @@ impl Session {
             })
             .collect();
 
+        let mut policy = PermissionPolicy::new(settings.permissions.clone());
+        if bypass {
+            policy.dangerously_bypass_all();
+        }
+
         let mut agent = Agent::new(completer, workspace, model.clone(), price)
             .with_system_prompt(prompt)
-            .with_policy(PermissionPolicy::new(settings.permissions.clone()))
+            .with_policy(policy)
             .with_registry(registry)
             .with_cost_tracker(
                 CostTracker::with_cap(settings.spend_cap_usd)
@@ -247,12 +256,16 @@ impl Session {
             mcp_notes,
             model,
             workspace: root.to_path_buf(),
+            bypass,
         })
     }
 
     /// True when this session cannot serve a request for this project/model.
-    pub fn is_stale(&self, root: &Path, model: Option<&str>) -> bool {
+    pub fn is_stale(&self, root: &Path, model: Option<&str>, bypass: bool) -> bool {
         if self.workspace != root {
+            return true;
+        }
+        if self.bypass != bypass {
             return true;
         }
         match model {
@@ -447,18 +460,36 @@ mod tests {
     }
 
     #[test]
+    fn turning_the_bypass_on_or_off_makes_the_session_stale() {
+        // The policy is fixed when the agent is built, so a session carried
+        // over after the user changed this would run under the policy they
+        // just left, not the one on screen.
+        let s = Session {
+            mcp: taocode_core::McpHub::default(),
+            mcp_notes: Vec::new(),
+            bypass: false,
+            agent: unreachable_agent(),
+            model: "zai-org/GLM-5.3".into(),
+            workspace: PathBuf::from("/a"),
+        };
+        assert!(!s.is_stale(Path::new("/a"), None, false));
+        assert!(s.is_stale(Path::new("/a"), None, true));
+    }
+
+    #[test]
     fn a_session_is_stale_for_a_different_project() {
         let s = Session {
             mcp: taocode_core::McpHub::default(),
             mcp_notes: Vec::new(),
+            bypass: false,
             // Build a Session without the network by hand is not possible;
             // staleness is pure logic, so it is tested through the fields.
             agent: unreachable_agent(),
             model: "zai-org/GLM-5.3".into(),
             workspace: PathBuf::from("/a"),
         };
-        assert!(s.is_stale(Path::new("/b"), None));
-        assert!(!s.is_stale(Path::new("/a"), None));
+        assert!(s.is_stale(Path::new("/b"), None, false));
+        assert!(!s.is_stale(Path::new("/a"), None, false));
     }
 
     #[test]
@@ -466,12 +497,13 @@ mod tests {
         let s = Session {
             mcp: taocode_core::McpHub::default(),
             mcp_notes: Vec::new(),
+            bypass: false,
             agent: unreachable_agent(),
             model: "zai-org/GLM-5.3".into(),
             workspace: PathBuf::from("/a"),
         };
-        assert!(!s.is_stale(Path::new("/a"), Some("GLM")));
-        assert!(s.is_stale(Path::new("/a"), Some("deepseek")));
+        assert!(!s.is_stale(Path::new("/a"), Some("GLM"), false));
+        assert!(s.is_stale(Path::new("/a"), Some("deepseek"), false));
     }
 
     /// Builds a real session against the live API and has it fix a real bug.
@@ -543,7 +575,7 @@ mod tests {
         let before = std::fs::read_to_string(dir.join("tests/test_ledger.py")).unwrap();
 
         let cancel = Arc::new(AtomicBool::new(false));
-        let mut session = Session::build(&dir, None, cancel)
+        let mut session = Session::build(&dir, None, cancel, false)
             .await
             .expect("the app must be able to build a session from a real project");
 
