@@ -108,12 +108,13 @@ impl Approver for GuiApprover {
 /// finish — and the user is billed for it, because the tokens were produced.
 /// The alternative, dropping the future mid-stream, would discard a response
 /// that has already been paid for.
-struct Cancellable<C: Completer> {
+#[derive(Clone)]
+struct Cancellable<C: Completer + Clone> {
     inner: C,
     cancel: Arc<AtomicBool>,
 }
 
-impl<C: Completer> Completer for Cancellable<C> {
+impl<C: Completer + Clone> Completer for Cancellable<C> {
     fn complete<'a>(
         &'a self,
         req: &'a ChatRequest,
@@ -139,6 +140,12 @@ impl<C: Completer> Completer for Cancellable<C> {
 /// One conversation against one project with one model.
 pub struct Session {
     agent: Agent<Cancellable<ChutesClient>>,
+    /// Held so the server processes are stopped when the session is dropped.
+    /// A session reset must not leave orphaned subprocesses behind.
+    #[allow(dead_code)]
+    mcp: taocode_core::McpHub,
+    /// What to tell the user about servers that did not start.
+    pub mcp_notes: Vec<String>,
     /// What the session was built for. A change to either means the session is
     /// stale and a new one is needed: a different model has different prices,
     /// and a different project has different files and different rules.
@@ -183,16 +190,61 @@ impl Session {
             cancel,
         };
 
+        // Subagents keep their own tracker, so their spend is reported into
+        // this shared counter and counted against the same ceiling. Without
+        // it the cap would stop applying the moment a subagent was used.
+        let shared_spend: taocode_core::cost::SharedSpend =
+            std::sync::Arc::new(std::sync::Mutex::new(0.0));
+
+        let mut registry = taocode_core::ToolRegistry::builtin();
+        registry.add(Box::new(taocode_core::tools::task::Task::new(
+            completer.clone(),
+            model.clone(),
+            price,
+            std::sync::Arc::clone(&shared_spend),
+        )));
+
+        // A server defined by the project is not started until the user has
+        // approved its exact command line. Approval is not offered here: being
+        // asked to authorise a subprocess mid-task is pressure to say yes.
+        let mut mcp = taocode_core::McpHub::connect(root)?;
+        for tool in mcp.take_tools() {
+            registry.add(tool);
+        }
+        let mcp_notes = mcp
+            .reports
+            .iter()
+            .filter_map(|r| match &r.status {
+                taocode_core::mcp::ServerStatus::NeedsApproval => Some(format!(
+                    "The MCP server \"{}\" is defined by this project and has not been \
+                     approved, so it was not started. It would run: {}. Approve it with \
+                     `tao mcp approve {}` in a terminal.",
+                    r.name, r.command, r.name
+                )),
+                taocode_core::mcp::ServerStatus::Failed(e) => Some(format!(
+                    "The MCP server \"{}\" failed to start: {e}",
+                    r.name
+                )),
+                _ => None,
+            })
+            .collect();
+
         let mut agent = Agent::new(completer, workspace, model.clone(), price)
             .with_system_prompt(prompt)
             .with_policy(PermissionPolicy::new(settings.permissions.clone()))
-            .with_cost_tracker(CostTracker::with_cap(settings.spend_cap_usd));
+            .with_registry(registry)
+            .with_cost_tracker(
+                CostTracker::with_cap(settings.spend_cap_usd)
+                    .with_external(std::sync::Arc::clone(&shared_spend)),
+            );
         if let Some(n) = settings.max_turns {
             agent = agent.with_max_turns(n);
         }
 
         Ok(Self {
             agent,
+            mcp,
+            mcp_notes,
             model,
             workspace: root.to_path_buf(),
         })
@@ -397,6 +449,8 @@ mod tests {
     #[test]
     fn a_session_is_stale_for_a_different_project() {
         let s = Session {
+            mcp: taocode_core::McpHub::default(),
+            mcp_notes: Vec::new(),
             // Build a Session without the network by hand is not possible;
             // staleness is pure logic, so it is tested through the fields.
             agent: unreachable_agent(),
@@ -410,6 +464,8 @@ mod tests {
     #[test]
     fn a_partial_model_id_does_not_make_a_session_stale() {
         let s = Session {
+            mcp: taocode_core::McpHub::default(),
+            mcp_notes: Vec::new(),
             agent: unreachable_agent(),
             model: "zai-org/GLM-5.3".into(),
             workspace: PathBuf::from("/a"),

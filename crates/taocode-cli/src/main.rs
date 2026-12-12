@@ -14,6 +14,7 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 use taocode_core::agent::{Agent, ApproveAllDangerously};
+use taocode_core::mcp::{self, McpHub, Origin, ServerStatus, TrustStore};
 use taocode_core::session::{self, SessionRecord};
 use taocode_core::{
     API_KEY_ENV, ChutesClient, CostTracker, DEFAULT_MODEL, PermissionPolicy, Settings, Workspace,
@@ -98,6 +99,25 @@ enum Command {
     Status,
     /// List saved conversations in this project.
     Sessions,
+
+    /// Inspect and approve MCP servers.
+    Mcp {
+        #[command(subcommand)]
+        action: Option<McpAction>,
+    },
+}
+
+#[derive(Subcommand)]
+enum McpAction {
+    /// Show every configured server and whether it may run.
+    List,
+    /// Allow a project-supplied server to run. Shows what it will execute.
+    Approve {
+        /// Server name, as it appears in `tao mcp list`.
+        name: String,
+    },
+    /// Withdraw approval for a project-supplied server.
+    Revoke { name: String },
 }
 
 #[derive(Subcommand)]
@@ -137,6 +157,7 @@ async fn run(cli: Cli) -> taocode_core::Result<()> {
         Some(Command::Models { query }) => return models(query.as_deref(), &style).await,
         Some(Command::Status) => return status(&cli, &style).await,
         Some(Command::Sessions) => return sessions(&cli, &style),
+        Some(Command::Mcp { action }) => return mcp_command(&cli, action.as_ref(), &style),
         None => {}
     }
 
@@ -176,10 +197,37 @@ async fn run(cli: Cli) -> taocode_core::Result<()> {
         policy.dangerously_bypass_all();
     }
 
+    // Subagents run their own loop with their own tracker, so their spend is
+    // reported into this shared counter and counted against the same cap.
+    // Without it the ceiling would stop meaning anything the moment a
+    // subagent was used.
+    let shared_spend: taocode_core::cost::SharedSpend =
+        std::sync::Arc::new(std::sync::Mutex::new(0.0));
+
+    let mut registry = taocode_core::ToolRegistry::builtin();
+    registry.add(Box::new(taocode_core::tools::task::Task::new(
+        client.clone(),
+        &model_id,
+        price,
+        std::sync::Arc::clone(&shared_spend),
+    )));
+
+    // MCP servers. A project-supplied server that the user has not approved
+    // is not started; it is reported instead, with the command it wanted to
+    // run, so the user can decide outside the pressure of a running task.
+    let mut hub = McpHub::connect(&project)?;
+    for tool in hub.take_tools() {
+        registry.add(tool);
+    }
+    report_mcp(&hub, &style);
+
     let mut agent = Agent::new(client, workspace, &model_id, price)
         .with_system_prompt(prompt)
         .with_policy(policy)
-        .with_cost_tracker(CostTracker::with_cap(cap));
+        .with_registry(registry)
+        .with_cost_tracker(
+            CostTracker::with_cap(cap).with_external(std::sync::Arc::clone(&shared_spend)),
+        );
     if let Some(n) = cli.max_turns.or(settings.max_turns) {
         agent = agent.with_max_turns(n);
     }
@@ -356,6 +404,160 @@ fn save_session(
                 .style
                 .yellow(&format!("could not save the conversation: {e}"))
         );
+    }
+}
+
+/// A one-line note per MCP server that is not simply working.
+///
+/// Silence about a server that failed or is waiting for approval would leave
+/// the user wondering why the agent cannot do what they expected.
+fn report_mcp(hub: &McpHub, style: &Style) {
+    for report in &hub.reports {
+        match &report.status {
+            ServerStatus::Ready { tools, era } => {
+                println!(
+                    "{}",
+                    style.dim(&format!(
+                        "mcp {} · {tools} tool{} · {}",
+                        report.name,
+                        if *tools == 1 { "" } else { "s" },
+                        match era {
+                            mcp::Era::Modern => "2026 protocol",
+                            mcp::Era::Legacy => "pre-2026 protocol",
+                        }
+                    ))
+                );
+            }
+            ServerStatus::NeedsApproval => {
+                println!(
+                    "{}",
+                    style.yellow(&format!(
+                        "mcp {} is defined by this project and has not been approved, so it \
+                         was not started.\n  it would run: {}\n  approve it with `tao mcp \
+                         approve {}`",
+                        report.name, report.command, report.name
+                    ))
+                );
+            }
+            ServerStatus::Disabled => {}
+            ServerStatus::Failed(e) => {
+                println!(
+                    "{}",
+                    style.red(&format!("mcp {} failed to start: {e}", report.name))
+                );
+            }
+        }
+    }
+}
+
+/// `tao mcp` — see and approve MCP servers.
+fn mcp_command(cli: &Cli, action: Option<&McpAction>, style: &Style) -> taocode_core::Result<()> {
+    let project = project_root(cli)?;
+    let entries = mcp::config::load(&project)?;
+    let mut trust = TrustStore::load()?;
+
+    match action.unwrap_or(&McpAction::List) {
+        McpAction::List => {
+            if entries.is_empty() {
+                println!("{}", style.dim("no MCP servers configured"));
+                println!(
+                    "{}",
+                    style.dim(&format!(
+                        "define them in ~/.tao/{} (yours, runs without approval) or {}/{}/{} \
+                         (the project's, needs approval)",
+                        mcp::config::MCP_FILE,
+                        project.display(),
+                        taocode_core::config::PROJECT_DIR,
+                        mcp::config::MCP_FILE,
+                    ))
+                );
+                return Ok(());
+            }
+            for e in &entries {
+                let origin = match e.origin {
+                    Origin::User => "yours",
+                    Origin::Project => "from this project",
+                };
+                let state = if !e.spec.enabled {
+                    style.dim("disabled")
+                } else if !e.needs_approval() {
+                    style.green("will run")
+                } else if trust.allows(&project, &e.name, &e.spec) {
+                    style.green("approved")
+                } else {
+                    style.yellow("NOT APPROVED")
+                };
+                println!(
+                    "\n{}  {}  {}",
+                    style.cyan(&e.name),
+                    style.dim(origin),
+                    state
+                );
+                println!("  {}", e.spec.command_line());
+                if !e.spec.env.is_empty() {
+                    println!(
+                        "  {}",
+                        style.dim(&format!("env: {}", e.spec.env_names().join(", ")))
+                    );
+                }
+            }
+            println!();
+            println!(
+                "{}",
+                style.dim(
+                    "a server defined by a project is a command line that project chose. \
+                     read it before approving."
+                )
+            );
+            Ok(())
+        }
+
+        McpAction::Approve { name } => {
+            let entry = entries.iter().find(|e| &e.name == name).ok_or_else(|| {
+                taocode_core::Error::Endpoint(format!(
+                    "no MCP server called {name:?}; run `tao mcp list`"
+                ))
+            })?;
+            if !entry.needs_approval() {
+                println!(
+                    "{}",
+                    style.dim(&format!(
+                        "{name} is defined in your own ~/.tao/{} and already runs; \
+                         nothing to approve",
+                        mcp::config::MCP_FILE
+                    ))
+                );
+                return Ok(());
+            }
+            // Printed in full before the approval is recorded. The user is
+            // agreeing to this exact command line.
+            println!("{}", style.bold("you are allowing this to run:"));
+            println!("  {}", entry.spec.command_line());
+            if !entry.spec.env.is_empty() {
+                println!("  with environment: {}", entry.spec.env_names().join(", "));
+            }
+            println!("  in project: {}", project.display());
+            trust.approve(&project, name, &entry.spec);
+            trust.save()?;
+            println!(
+                "\n{}",
+                style.green(&format!(
+                    "approved. this applies only to this project, and only to that exact \
+                     command — if {name} changes, it will need approving again."
+                ))
+            );
+            Ok(())
+        }
+
+        McpAction::Revoke { name } => {
+            if trust.revoke(&project, name) {
+                trust.save()?;
+                println!("{}", style.green(&format!("{name} will no longer run")));
+            } else {
+                println!("{}", style.dim(&format!("{name} was not approved anyway")));
+            }
+            Ok(())
+        }
     }
 }
 

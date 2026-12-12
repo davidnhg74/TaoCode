@@ -53,7 +53,8 @@ pub fn endpoint_for(base_url: &str) -> Result<String> {
         r
     } else {
         return Err(Error::Endpoint(format!(
-            "endpoint must start with https:// (or http:// for a local model), got {trimmed:?}"
+            "endpoint must start with https:// (or http:// for a local model), got {:?}",
+            redact_if_keylike(trimmed)
         )));
     };
 
@@ -70,6 +71,19 @@ pub fn endpoint_for(base_url: &str) -> Result<String> {
 pub fn models_endpoint_for(base_url: &str) -> Result<String> {
     let chat = endpoint_for(base_url)?;
     Ok(chat.trim_end_matches("/chat/completions").to_string() + "/models")
+}
+
+/// Hides a value that looks like a Chutes API key.
+///
+/// This error prints the string it was given, which is correct for a
+/// mistyped URL and wrong for a key: calling a function with its arguments
+/// transposed should not put the user's credential on their terminal, into a
+/// log, or into a bug report. Found by doing exactly that.
+fn redact_if_keylike(value: &str) -> String {
+    if value.starts_with("cpk_") {
+        return "cpk_… (an API key was passed where a URL was expected)".to_string();
+    }
+    value.to_string()
 }
 
 fn host_of(after_scheme: &str) -> &str {
@@ -522,5 +536,26 @@ mod tests {
         assert!(text.is_empty());
         assert!(calls.is_empty());
         assert!(usage.is_none());
+    }
+}
+
+#[cfg(test)]
+mod endpoint_redaction_tests {
+    use super::*;
+
+    #[test]
+    fn an_api_key_passed_as_a_url_is_not_echoed_back() {
+        // A transposed argument must not put the user's credential into an
+        // error message, a log, or a pasted bug report.
+        let err = endpoint_for("cpk_aaaaaaaa.bbbb").unwrap_err();
+        let text = err.to_string();
+        assert!(!text.contains("aaaaaaaa"), "the key leaked: {text}");
+        assert!(text.contains("an API key was passed"), "{text}");
+    }
+
+    #[test]
+    fn an_ordinary_bad_url_is_still_shown_so_the_mistake_is_findable() {
+        let err = endpoint_for("ftp://example.com").unwrap_err();
+        assert!(err.to_string().contains("ftp://example.com"));
     }
 }

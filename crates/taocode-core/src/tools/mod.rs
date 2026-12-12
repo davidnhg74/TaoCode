@@ -27,6 +27,7 @@ pub mod fs;
 pub mod git;
 pub mod search;
 pub mod shell;
+pub mod task;
 
 use serde_json::Value;
 
@@ -45,11 +46,15 @@ pub const MAX_OUTPUT: usize = 30_000;
 pub trait Tool: Send + Sync {
     /// Name as the model sees it. Must be stable: it appears in saved
     /// permission rules.
-    fn name(&self) -> &'static str;
+    ///
+    /// `&str` rather than `&'static str` because MCP tool names are
+    /// discovered from a server at runtime. The alternative was leaking them
+    /// to fake a `'static` lifetime, which is a worse trade than a borrow.
+    fn name(&self) -> &str;
 
     /// Shown to the model. This is prompt engineering, not documentation —
     /// it is the only thing telling the model when to reach for this tool.
-    fn description(&self) -> &'static str;
+    fn description(&self) -> &str;
 
     /// JSON Schema for the arguments object.
     fn schema(&self) -> Value;
@@ -121,11 +126,16 @@ impl ToolRegistry {
         Self { tools: Vec::new() }
     }
 
+    /// Consumes the registry, yielding its tools.
+    pub fn into_tools(self) -> Vec<Box<dyn Tool>> {
+        self.tools
+    }
+
     pub fn add(&mut self, tool: Box<dyn Tool>) {
         self.tools.push(tool);
     }
 
-    pub fn names(&self) -> Vec<&'static str> {
+    pub fn names(&self) -> Vec<&str> {
         self.tools.iter().map(|t| t.name()).collect()
     }
 

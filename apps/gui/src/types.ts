@@ -47,6 +47,8 @@ export interface ModelRow {
 }
 
 export type GuiEvent =
+  /** The app speaking, not the model — a server that was not started, say. */
+  | { kind: "notice"; text: string }
   | { kind: "turnStarted"; turn: number }
   | { kind: "reasoning"; text: string }
   | { kind: "text"; text: string }

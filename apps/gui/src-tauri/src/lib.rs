@@ -266,7 +266,15 @@ async fn send(
     let session = match existing {
         Some(s) if !s.is_stale(&root, model.as_deref()) => s,
         _ => match Session::build(&root, model.as_deref(), state.cancel.clone()).await {
-            Ok(s) => s,
+            Ok(s) => {
+                // Said once, when the session is built. Silence about a server
+                // that was blocked or failed would leave the user wondering
+                // why the agent cannot do what they expected.
+                for note in &s.mcp_notes {
+                    let _ = on_event.send(GuiEvent::notice(note));
+                }
+                s
+            }
             Err(e) => {
                 state.finish();
                 return Err(to_msg(e));

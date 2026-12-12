@@ -66,6 +66,10 @@ export default function App() {
   const onEvent = useCallback(
     (e: GuiEvent) => {
       switch (e.kind) {
+        case "notice":
+          // Warn, not info: these are things the agent cannot do.
+          push({ id: nextId(), role: "notice", text: e.text, tone: "warn" });
+          break;
         case "turnStarted":
           break;
         case "text":

@@ -32,11 +32,13 @@ Chutes API key and pay for your own inference.
 | 3 | `tao` CLI — interactive and one-shot | **done** |
 | 4 | Tauri desktop app — chat, diff approval, model picker, cost meter | **done** |
 | 5 | Git tools, diff review, session resume | **done** |
-| 6 | MCP client and subagents | not started — [tool-count risk now measured](docs/model-eval.md#5-does-a-large-tool-list-break-tool-selection) |
+| 6 | MCP client (stdio) and subagents | **done** — HTTP transport deferred, see below |
 
-278 tests pass offline with no API key. Nine more run against the live API when
-`CHUTES_API_KEY` is set, including end-to-end acceptance tests — one per frontend — in
-which the agent fixes a real failing test suite.
+359 tests pass offline with no API key — including 14 that drive the MCP client against a
+real server process, so the protocol handling is not merely asserted against fixtures I
+wrote myself. Twelve more run against the live API when `CHUTES_API_KEY` is set, including
+end-to-end acceptance tests — one per frontend — in which the agent fixes a real failing
+test suite.
 
 What that acceptance test actually does, on every run: builds a Python project whose test
 fails with `AssertionError: 83.25 != 91.0`, where the traceback points at the test file but
@@ -53,11 +55,124 @@ $0.0066 with an 82% cache hit rate, without touching the tests.
 | `edit_file`, `write_file` | asks, showing the exact diff |
 | `git_commit` | asks, showing the message and the exact file list |
 | `bash` | asks, showing the exact command |
+| `task` | automatic — the subagent it spawns can only read |
+| `mcp__<server>__<tool>` | **always asks**, every time, until you say "always allow" for that one tool |
 
 There is deliberately **no tool for `git reset`, `checkout`, `clean`, `rebase` or
 `push`**. Those are reachable through `bash`, where you see the literal command and
 have to approve it. A named, schema-described `git_reset` would make destroying
 uncommitted work as cheap for the model as reading a file, and it would reach for it.
+
+### Subagents
+
+`task` hands one self-contained question to a nested agent with its own context, and
+only its conclusion comes back. "Which file defines this and who reads it" can cost
+thousands of tokens of file contents to answer; done in the main loop those contents
+stay in the conversation and are paid for on every later request.
+
+Measured on this repository: the subagent answered correctly while the parent made
+**two** requests total — the investigation never entered its context.
+
+The subagent **cannot change anything**. Its tool set is the read-only one, derived by
+filtering on each tool's declared risk rather than from a list, so a writing tool added
+later cannot reach it by being forgotten about. This is not a shortcut: a subagent's
+tool calls never reach your permission prompt, so a writing subagent would be a way for
+files to change with no diff shown to anyone.
+
+Its spend counts against your session cap. It gets its own turn limit and its own $1
+ceiling as well, so one runaway investigation cannot eat the whole budget, and it
+reports back what it cost and whether it actually finished:
+
+```
+[subagent: 2 turns, $0.0014, stopped because it finished]
+```
+
+### MCP servers
+
+Tao Code speaks the Model Context Protocol over stdio, both the stateless 2026-07-28
+revision and the older `initialize` handshake. Which one a server uses is detected by
+probing `server/discover`; a server that answers with a recognised modern error is
+treated as modern and **not** silently downgraded.
+
+Define servers in either of two places, and the difference matters:
+
+```jsonc
+// ~/.tao/mcp.json — yours. Nothing in a cloned repo can change it, so it just runs.
+{
+  "servers": {
+    "filesystem": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/Users/me/code"]
+    }
+  }
+}
+```
+
+```jsonc
+// <project>/.tao/mcp.json — came with the project. Inert until you approve it.
+```
+
+#### Why a project's server will not just run
+
+**An MCP server entry is a command line that gets executed.** If Tao Code launched what
+it found in a project's config, then cloning a repository and running `tao` in it would
+execute whatever that repository's author chose, as you. That is remote code execution
+triggered by reading someone else's code — which is most of what a coding agent does.
+
+So a project-supplied server does nothing until you approve its exact command:
+
+```sh
+tao mcp list              # every server, and whether it may run
+tao mcp approve <name>    # prints the full command line, then records it
+tao mcp revoke <name>
+```
+
+Approvals are kept in `~/.tao/trusted-mcp.json`, **not** in the project. A record of
+consent stored in `.tao/` would be written by the same hand that wrote the thing being
+consented to, and a hostile repository would simply ship its own approval.
+
+An approval is matched against the full command and arguments — not a hash, because a
+64-bit digest is something an attacker who controls the input can attack, while an exact
+string comparison cannot be collided at all. Change the command, add an argument, add an
+environment variable, and it needs approving again. An approval in one checkout does not
+authorise another. A project also cannot shadow a server you configured yourself, which
+would otherwise let it substitute a different binary behind a familiar name.
+
+Verified, not assumed: a project config whose command would create a file produces no
+such file when unapproved, and `tao` says plainly what it refused to run.
+
+#### Every MCP tool asks permission
+
+MCP tool definitions carry a `readOnlyHint`, and auto-approving the tools that claim to
+be read-only is tempting. The MCP specification says not to — clients *"should never
+make tool use decisions based on `ToolAnnotations` received from untrusted servers"*.
+The hint is a claim made by the thing being asked about.
+
+So every MCP tool is treated as executable, with no configuration switch to weaken it.
+What a tool says about itself is shown in the prompt, labelled as the server's own
+claim, because you should see it when deciding — but nothing acts on it. The existing
+"always allow" carries the usability load: it applies to that one tool, and you grant
+it, not the server.
+
+Two further things, because they are not obvious:
+
+- **Your API key is not visible to a server.** `CHUTES_API_KEY`, and anything whose name
+  contains `KEY`, `TOKEN`, `SECRET`, `PASSWORD` or `CREDENTIAL`, is stripped from the
+  environment a server inherits. A subprocess that inherited your Chutes credential could
+  spend your money. Proved by asking a server what it can see, not by testing the
+  predicate that decides it.
+- **A server's `instructions` are never added to the system prompt.** Servers may return
+  free text they want the model to follow. It is captured and can be displayed; it does
+  not get appended to the rules that protect you. A test asserts this using a server that
+  returns a prompt-injection attempt.
+
+#### What is not implemented, said plainly
+
+- **No HTTP or SSE transport.** stdio only. The plan listed both; shipping a second,
+  worse transport is not better than saying so. A remote server is also a different
+  security proposition and deserves its own design.
+- **No resources, prompts, sampling or subscriptions.** A server offering them still
+  works; those capabilities are not surfaced.
 
 ### Resuming
 
@@ -82,8 +197,10 @@ Code that gained a safety rule — does not keep running under the old ones.
 
 ### What is not done
 
-**No MCP, no subagents** (Phase 6). The desktop app has no terminal pane — that was
-deliberately cut from v0.1.
+The desktop app has no terminal pane — deliberately cut from v0.1. MCP works over stdio
+only; there is no HTTP transport. The desktop app can use approved MCP servers and tells
+you about unapproved ones, but approving is a CLI action (`tao mcp approve`) by design:
+being asked to authorise a subprocess mid-task is pressure to say yes.
 
 The `.dmg` is not built here: `bundle_dmg.sh` drives Finder through AppleScript, which
 needs Automation permission that a terminal session does not have by default. The `.app`
@@ -257,8 +374,13 @@ Tao Code uses its own namespace and will not interfere with other tools.
 - `TAO.md` — project instructions, loaded into the system prompt. Searched in the
   current directory, then ancestors, then `~/.tao/TAO.md`.
 - `.tao/settings.json` — permission rules and preferences.
-- `.tao/mcp.json` — MCP server definitions.
+- `.tao/mcp.json` — MCP servers this project wants. **Requires your approval** before
+  any of them runs; see [MCP servers](#mcp-servers).
 - `.tao/sessions/` — session history for resuming.
+- `~/.tao/mcp.json` — MCP servers you configured yourself. These run without approval,
+  because writing that file is the approval.
+- `~/.tao/trusted-mcp.json` — which project-supplied servers you have approved. Kept
+  outside any repository on purpose.
 
 **Claude Code compatibility.** If no `TAO.md` exists, Tao Code falls back to
 reading `CLAUDE.md` and `.claude/` so an existing setup works immediately. That

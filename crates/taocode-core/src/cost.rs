@@ -48,6 +48,14 @@ pub fn turn_cost(usage: &Usage, price: &Price) -> TurnCost {
     }
 }
 
+/// Spend by work this tracker did not do itself.
+///
+/// Subagents run their own loop with their own tracker. Without a shared
+/// counter the parent's ceiling would not see that spend at all, and the cap
+/// would stop meaning anything the moment a subagent was used — the user
+/// would have set a $5 limit and could be billed any amount above it.
+pub type SharedSpend = std::sync::Arc<std::sync::Mutex<f64>>;
+
 /// Accumulated spend for a session, with a ceiling.
 #[derive(Debug, Clone)]
 pub struct CostTracker {
@@ -57,6 +65,8 @@ pub struct CostTracker {
     cached_tokens: u64,
     completion_tokens: u64,
     requests: u32,
+    /// Spend by nested agents, counted against the same ceiling.
+    external: Option<SharedSpend>,
 }
 
 /// Default session ceiling, in dollars.
@@ -82,7 +92,26 @@ impl CostTracker {
             cached_tokens: 0,
             completion_tokens: 0,
             requests: 0,
+            external: None,
         }
+    }
+
+    /// Counts a shared external total against this ceiling.
+    ///
+    /// Used to make subagent spend visible to the parent's cap. The same
+    /// handle is given to the `task` tool, which adds to it.
+    pub fn with_external(mut self, external: SharedSpend) -> Self {
+        self.external = Some(external);
+        self
+    }
+
+    /// Spend recorded by nested agents through the shared counter.
+    pub fn external_usd(&self) -> f64 {
+        self.external
+            .as_ref()
+            .and_then(|e| e.lock().ok())
+            .map(|g| *g)
+            .unwrap_or(0.0)
     }
 
     /// Fold in one response. Returns that response's cost.
@@ -96,7 +125,13 @@ impl CostTracker {
         c
     }
 
+    /// Everything spent against this ceiling, nested agents included.
     pub fn spent_usd(&self) -> f64 {
+        self.spent_usd + self.external_usd()
+    }
+
+    /// Spend by this tracker's own requests only.
+    pub fn own_usd(&self) -> f64 {
         self.spent_usd
     }
 
@@ -128,8 +163,12 @@ impl CostTracker {
     }
 
     /// Whether the ceiling has been reached. Checked after a response.
+    ///
+    /// Compares against [`Self::spent_usd`], which includes nested agents.
+    /// Reading the field directly here would make the cap unenforceable for
+    /// a session that spends through subagents.
     pub fn over_cap(&self) -> bool {
-        self.cap_usd.is_some_and(|cap| self.spent_usd >= cap)
+        self.cap_usd.is_some_and(|cap| self.spent_usd() >= cap)
     }
 
     /// Whether spending roughly `estimate_usd` more would cross the ceiling.
@@ -138,12 +177,12 @@ impl CostTracker {
     /// is the caller's problem; this only does the comparison.
     pub fn would_exceed(&self, estimate_usd: f64) -> bool {
         self.cap_usd
-            .is_some_and(|cap| self.spent_usd + estimate_usd >= cap)
+            .is_some_and(|cap| self.spent_usd() + estimate_usd >= cap)
     }
 
     /// Remaining headroom, or `None` when uncapped.
     pub fn remaining_usd(&self) -> Option<f64> {
-        self.cap_usd.map(|cap| (cap - self.spent_usd).max(0.0))
+        self.cap_usd.map(|cap| (cap - self.spent_usd()).max(0.0))
     }
 
     /// Raise or remove the ceiling after a user confirms they want to continue.
@@ -156,6 +195,40 @@ impl CostTracker {
 mod tests {
     use super::*;
     use crate::wire::PromptDetails;
+
+    /// Spend by a nested agent must count against the ceiling the user set.
+    ///
+    /// Written after finding that `over_cap` read the field rather than the
+    /// method, so a session spending entirely through subagents would never
+    /// have been stopped. Every other cost test passed throughout.
+    #[test]
+    fn subagent_spend_counts_against_the_cap() {
+        let external: SharedSpend = std::sync::Arc::new(std::sync::Mutex::new(0.0));
+        let tracker =
+            CostTracker::with_cap(Some(1.00)).with_external(std::sync::Arc::clone(&external));
+
+        assert!(!tracker.over_cap());
+        assert_eq!(tracker.remaining_usd(), Some(1.00));
+
+        // A subagent reports a dollar of spend. The parent made no requests
+        // of its own.
+        *external.lock().unwrap() = 1.50;
+
+        assert_eq!(tracker.own_usd(), 0.0, "the parent itself spent nothing");
+        assert!(
+            tracker.over_cap(),
+            "a cap that ignores nested spend is not a cap"
+        );
+        assert_eq!(tracker.remaining_usd(), Some(0.0));
+        assert!(tracker.would_exceed(0.0));
+    }
+
+    #[test]
+    fn a_tracker_without_a_shared_counter_is_unaffected() {
+        let tracker = CostTracker::with_cap(Some(1.00));
+        assert_eq!(tracker.external_usd(), 0.0);
+        assert!(!tracker.over_cap());
+    }
 
     /// GLM-5.3, the shipped default.
     const GLM: Price = Price {

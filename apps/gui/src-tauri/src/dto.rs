@@ -124,6 +124,13 @@ fn stop_name(r: StopReason) -> &'static str {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum GuiEvent {
+    /// Something the user needs to know that is not the model talking — an
+    /// MCP server that was not started, for example. Kept distinct from
+    /// `Text` so the UI can style it as the app speaking rather than the
+    /// model, and so it is never mistaken for an answer.
+    Notice {
+        text: String,
+    },
     TurnStarted {
         turn: u32,
     },
@@ -234,6 +241,10 @@ impl GuiEvent {
             detail: req.detail.clone(),
             subject: req.subject.clone(),
         }
+    }
+
+    pub fn notice(text: impl Into<String>) -> Self {
+        GuiEvent::Notice { text: text.into() }
     }
 
     pub fn finished(o: &Outcome) -> Self {
