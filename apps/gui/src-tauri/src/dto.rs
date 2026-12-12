@@ -55,6 +55,12 @@ pub struct GuiSettings {
     pub bypass_permissions: bool,
     /// Plan mode: the agent investigates and proposes, but changes nothing.
     pub plan_mode: bool,
+    /// Which build this is, e.g. "0.1.0 · 8287a61 · 2026-12-12".
+    ///
+    /// Shown in the window because a user cannot otherwise tell a running app
+    /// from the newer one on disk, and has twice reported a shipped feature
+    /// as missing for that reason.
+    pub build: String,
 }
 
 /// One row of the model picker.
@@ -274,6 +280,7 @@ mod tests {
     fn settings_serialise_as_camel_case_and_carry_no_key_field() {
         let s = GuiSettings {
             plan_mode: false,
+            build: String::new(),
             bypass_permissions: false,
             base_url: "https://llm.chutes.ai/v1".into(),
             model: "zai-org/GLM-5.3".into(),

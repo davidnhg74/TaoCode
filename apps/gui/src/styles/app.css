@@ -1253,3 +1253,10 @@ body {
   font-size: var(--text-xs);
   opacity: 0.8;
 }
+
+/* Which build this is. Small, but the only way a user can tell a running app
+   from the newer one sitting on disk. */
+.sidebar__build {
+  font-family: var(--font-mono);
+  color: var(--text-tertiary);
+}

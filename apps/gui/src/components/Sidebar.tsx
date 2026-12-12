@@ -156,6 +156,10 @@ export function Sidebar({
       </div>
 
       <p className="sidebar__fine">
+        <span className="sidebar__build" title="Version · commit · build date">
+          {settings.build}
+        </span>
+        <br />
         Unofficial and independent. Not affiliated with Anthropic, Chutes,
         Rayon Labs, or the Opentensor Foundation. You pay for your own usage.
       </p>

@@ -38,6 +38,8 @@ export interface GuiSettings {
   bypassPermissions: boolean;
   /** Plan mode: the agent investigates and proposes, but changes nothing. */
   planMode: boolean;
+  /** Which build this is, e.g. "0.1.0 · 8287a61 · 2026-12-12". */
+  build: string;
 }
 
 export interface ModelRow {

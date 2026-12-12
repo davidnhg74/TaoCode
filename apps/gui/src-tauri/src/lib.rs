@@ -112,6 +112,12 @@ fn load_settings(state: &AppState, slot: &SessionSlot) -> GuiSettings {
         saved_rules,
         bypass_permissions: state.bypass.load(Ordering::SeqCst),
         plan_mode: state.plan.load(Ordering::SeqCst),
+        build: format!(
+            "{} · {} · {}",
+            env!("CARGO_PKG_VERSION"),
+            env!("TAO_BUILD_COMMIT"),
+            env!("TAO_BUILD_DATE"),
+        ),
     }
 }
 
