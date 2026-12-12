@@ -40,6 +40,10 @@ export const workspaceSet = (path: string) =>
 export const sessionReset = () => invoke<GuiSettings>("session_reset");
 
 /** Turns plan mode on or off. Takes effect immediately, mid-turn included. */
+/** Runs the tool-calling check against one model. Costs a fraction of a cent. */
+export const modelVerify = (id: string) =>
+  invoke<ModelRow>("model_verify", { id });
+
 export const setPlan = (on: boolean) => invoke<GuiSettings>("set_plan", { on });
 
 export const sessionsList = () => invoke<SessionRow[]>("sessions_list");

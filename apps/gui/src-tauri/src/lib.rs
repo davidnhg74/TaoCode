@@ -222,11 +222,46 @@ async fn models_list(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<ModelRow>
         .unwrap_or_else(|| taocode_core::client::DEFAULT_BASE_URL.to_string());
     let client = taocode_core::ChutesClient::new(&base_url, key.expose()).map_err(to_msg)?;
     let catalog = client.catalog().await.map_err(to_msg)?;
+    let checks = taocode_core::verify::VerifyStore::load();
     Ok(catalog
         .for_picker()
         .into_iter()
-        .map(ModelRow::from_info)
+        .map(|m| {
+            let rec = checks.get(&m.id).cloned();
+            ModelRow::from_info(m, rec.as_ref())
+        })
         .collect())
+}
+
+/// Runs the tool-calling check against one model and remembers the result.
+///
+/// Two real requests, so it costs the user a fraction of a cent and the UI
+/// says so before it runs. Every model in the catalogue *advertises* tool
+/// support, which is why advertising is not enough to go on.
+#[tauri::command]
+async fn model_verify(state: State<'_, Arc<AppState>>, id: String) -> CmdResult<ModelRow> {
+    let key = secrets::resolve().map_err(to_msg)?;
+    let base_url = state
+        .workspace_path()
+        .and_then(|r| Settings::load(&r).ok())
+        .and_then(|s| s.base_url)
+        .unwrap_or_else(|| taocode_core::client::DEFAULT_BASE_URL.to_string());
+    let client = taocode_core::ChutesClient::new(&base_url, key.expose()).map_err(to_msg)?;
+
+    let catalog = client.catalog().await.map_err(to_msg)?;
+    let info = catalog.resolve(Some(&id)).map_err(to_msg)?;
+
+    let (record, _) = taocode_core::verify::verify(&client, &info.id)
+        .await
+        .map_err(to_msg)?;
+
+    let mut store = taocode_core::verify::VerifyStore::load();
+    store.record(&info.id, record.clone());
+    // A failure to write the cache is not a failure of the check: report what
+    // was measured either way.
+    let _ = store.save();
+
+    Ok(ModelRow::from_info(info, Some(&record)))
 }
 
 /// Chooses the project the agent acts on.
@@ -540,6 +575,7 @@ pub fn run() {
             key_set,
             key_clear,
             models_list,
+            model_verify,
             workspace_set,
             send,
             permission_respond,

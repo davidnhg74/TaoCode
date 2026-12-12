@@ -1293,3 +1293,72 @@ body {
   font-size: var(--text-sm);
   line-height: var(--leading-sm);
 }
+
+/* ---------- model picker ---------- */
+
+.model {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-3);
+  border: var(--border-width) solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+}
+
+.model--current {
+  border-color: var(--accent-dim);
+  background: var(--accent-wash);
+}
+
+.model__top {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.model__id {
+  font-family: var(--font-mono);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.model__price,
+.model__facts,
+.model__unchecked {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+}
+
+.model__price {
+  font-family: var(--font-mono);
+  flex: none;
+}
+
+/* Not styled as an error: these are facts about the model, not failures. */
+.model__concern {
+  color: var(--warning);
+  font-size: var(--text-xs);
+  line-height: var(--leading-sm);
+}
+
+.model__check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+
+.tag--ok {
+  color: var(--accent);
+  background: var(--accent-wash);
+}
+
+.tag--bad {
+  color: var(--danger);
+  background: var(--danger-wash);
+}

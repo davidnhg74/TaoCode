@@ -271,6 +271,29 @@ The cost of that approach is coverage: tables, images and inline HTML are not
 supported, and anything unrecognised is shown as written. That is what the app
 did for everything before, and it is never wrong, only plain.
 
+### Choosing a model
+
+Settings lists every model that supports tool calling, with its prices read live
+from the API. Each row carries what is actually known about it:
+
+* **Facts** — context, maximum output, vision, cache discount, confidential compute.
+  Chutes publishes no description field, so there is deliberately **no prose about
+  what a model is "good at"**. That would be invented, and a model table whose job
+  is to inform you is the worst place to invent anything.
+* **Warnings**, where they apply: a third party having removed the model's safety
+  training (these sit next to the originals in the list and are easy to pick by
+  accident), and `fp4` quantisation, which is one of the few published facts that
+  bears on how reliably a model follows a tool schema.
+* **A check you can run.** All 23 models *advertise* tool support, so advertising
+  tells you nothing. **Check** sends a two-step exchange: it asks for a fact the
+  model cannot know, and sees whether the model calls the tool, sends arguments
+  that parse and carry the required field, and then uses the result instead of its
+  own guess. It costs a fraction of a cent and never runs on its own.
+
+Results are kept in `~/.tao/verified-models.json`. Being honest about what this
+proves: at the time of writing **all 23 models pass**, so it is a floor, not a
+ranking. Its value so far was finding a bug in this client, not a bad model.
+
 ### Plan mode
 
 Investigate and propose, without changing anything:

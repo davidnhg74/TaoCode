@@ -78,10 +78,29 @@ pub struct ModelRow {
     pub cache_read_per_mtok: f64,
     pub output_per_mtok: f64,
     pub supports_tools: bool,
+    /// Published facts, e.g. "1.0M context", "vision", "5x cache discount".
+    ///
+    /// Chutes publishes no description, so there is nothing here about what a
+    /// model is "good at" — that would be invented.
+    pub facts: Vec<String>,
+    /// Things to know before giving it shell access.
+    pub concerns: Vec<String>,
+    /// Whether Tao Code has run its tool-calling check, and what it found.
+    /// `None` means it has never been checked.
+    pub verified: Option<bool>,
+    /// What the check reported, for a tooltip.
+    pub verified_note: Option<String>,
+    /// When it was checked, worded, e.g. "3 days ago".
+    pub verified_age: Option<String>,
 }
 
 impl ModelRow {
-    pub fn from_info(m: &ModelInfo) -> Self {
+    /// One constructor, taking the check explicitly.
+    ///
+    /// A second that defaulted to "never checked" would be a quiet way to
+    /// throw away a measurement by calling the wrong one.
+    pub fn from_info(m: &ModelInfo, check: Option<&taocode_core::verify::VerifyRecord>) -> Self {
+        let profile = m.profile();
         Self {
             id: m.id.clone(),
             context_length: m.context_length,
@@ -90,6 +109,11 @@ impl ModelRow {
             cache_read_per_mtok: m.price.cache_read_per_mtok,
             output_per_mtok: m.price.output_per_mtok,
             supports_tools: m.supports_tools(),
+            facts: profile.facts,
+            concerns: profile.concerns,
+            verified: check.map(|c| c.ok),
+            verified_note: check.map(|c| c.note.clone()),
+            verified_age: check.map(|c| taocode_core::session::relative_age(c.checked_unix)),
         }
     }
 }

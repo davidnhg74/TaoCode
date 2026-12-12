@@ -50,6 +50,14 @@ export interface ModelRow {
   cacheReadPerMtok: number;
   outputPerMtok: number;
   supportsTools: boolean;
+  /** Published facts. Chutes publishes no description, so none is invented. */
+  facts: string[];
+  /** Things to know before giving it shell access. */
+  concerns: string[];
+  /** null when Tao Code has never run its tool-calling check. */
+  verified: boolean | null;
+  verifiedNote: string | null;
+  verifiedAge: string | null;
 }
 
 /** One saved conversation. */

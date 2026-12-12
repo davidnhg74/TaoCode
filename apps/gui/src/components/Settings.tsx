@@ -33,11 +33,6 @@ function money(n: number): string {
   return `$${n.toFixed(n < 1 ? 3 : 2)}`;
 }
 
-function tokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`;
-  if (n >= 1000) return `${Math.round(n / 1000)}k`;
-  return String(n);
-}
 
 interface Props {
   settings: GuiSettings;
@@ -53,6 +48,26 @@ export function Settings({ settings, onSettings, onClose }: Props) {
 
   const [models, setModels] = useState<ModelRow[] | null>(null);
   const [modelsError, setModelsError] = useState<string | null>(null);
+  /** Which model is being checked, so only its own button says so. */
+  const [verifying, setVerifying] = useState<string | null>(null);
+
+  // Two real requests against the model. Cheap, but the user is paying, so
+  // it never runs on its own — only when they ask for this one model.
+  async function runCheck(id: string) {
+    setVerifying(id);
+    setModelsError(null);
+    try {
+      const updated = await ipc.modelVerify(id);
+      setModels((prev) =>
+        prev ? prev.map((m) => (m.id === updated.id ? updated : m)) : prev,
+      );
+    } catch (e: unknown) {
+      setModelsError(String(e));
+    } finally {
+      setVerifying(null);
+    }
+  }
+
 
   const [cap, setCap] = useState(
     settings.spendCapUsd === null ? "0" : String(settings.spendCapUsd),
@@ -378,27 +393,20 @@ export function Settings({ settings, onSettings, onClose }: Props) {
           {modelsError && <p className="field__error">{modelsError}</p>}
           {models && (
             <div className="models">
-              <div className="models__head">
-                <span>Model</span>
-                <span>Context</span>
-                <span>In /Mtok</span>
-                <span>Cached</span>
-                <span>Out /Mtok</span>
-                <span />
-              </div>
               {models.map((m) => {
                 const current = m.id === settings.model;
+                const busyHere = verifying === m.id;
                 return (
                   <div
                     key={m.id}
-                    className={`models__row${current ? " models__row--current" : ""}`}
+                    className={`model${current ? " model--current" : ""}`}
                   >
-                    <span className="models__id">{m.id}</span>
-                    <span>{tokens(m.contextLength)}</span>
-                    <span>{money(m.inputPerMtok)}</span>
-                    <span>{money(m.cacheReadPerMtok)}</span>
-                    <span>{money(m.outputPerMtok)}</span>
-                    <span>
+                    <div className="model__top">
+                      <span className="model__id">{m.id}</span>
+                      <span className="model__price">
+                        {money(m.inputPerMtok)} in · {money(m.cacheReadPerMtok)}{" "}
+                        cached · {money(m.outputPerMtok)} out
+                      </span>
                       {current ? (
                         <span className="tag tag--current">in use</span>
                       ) : (
@@ -410,7 +418,47 @@ export function Settings({ settings, onSettings, onClose }: Props) {
                           Use
                         </button>
                       )}
-                    </span>
+                    </div>
+
+                    <div className="model__facts">
+                      {m.facts.join(" · ")}
+                    </div>
+
+                    {m.concerns.map((c) => (
+                      <div key={c} className="model__concern">
+                        <span aria-hidden="true">!</span> {c}
+                      </div>
+                    ))}
+
+                    <div className="model__check">
+                      {m.verified === true && (
+                        <span className="tag tag--ok" title={m.verifiedNote ?? ""}>
+                          tool calling works
+                        </span>
+                      )}
+                      {m.verified === false && (
+                        <span className="tag tag--bad" title={m.verifiedNote ?? ""}>
+                          check failed
+                        </span>
+                      )}
+                      {m.verified === null && (
+                        <span className="model__unchecked">not checked</span>
+                      )}
+                      {m.verifiedAge && (
+                        <span className="model__unchecked">{m.verifiedAge}</span>
+                      )}
+                      <button
+                        className="btn btn--ghost btn--sm"
+                        disabled={busyHere || !settings.hasKey}
+                        onClick={() => runCheck(m.id)}
+                      >
+                        {busyHere ? "Checking…" : m.verified === null ? "Check" : "Re-check"}
+                      </button>
+                    </div>
+
+                    {m.verified === false && m.verifiedNote && (
+                      <div className="model__concern">{m.verifiedNote}</div>
+                    )}
                   </div>
                 );
               })}
