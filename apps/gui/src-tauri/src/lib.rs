@@ -244,6 +244,10 @@ fn workspace_set(
     // is, symlinks included.
     let ws = taocode_core::Workspace::new(&p).map_err(|e| e.0)?;
     state.set_workspace(ws.root().to_path_buf());
+    crate::state::GuiState {
+        last_workspace: Some(ws.root().to_path_buf()),
+    }
+    .save();
     *slot.lock().expect("session lock poisoned") = None;
     Ok(load_settings(&state, &slot))
 }
@@ -516,7 +520,16 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            app.manage(Arc::new(AppState::default()));
+            let state = AppState::default();
+            // Reopen the last project, when it is still there. Without this
+            // the composer is disabled at every launch until the user picks
+            // a folder again, which is a dead text box and no explanation.
+            if let Some(p) = crate::state::GuiState::load().usable_workspace() {
+                if let Ok(ws) = taocode_core::Workspace::new(&p) {
+                    state.set_workspace(ws.root().to_path_buf());
+                }
+            }
+            app.manage(Arc::new(state));
             app.manage::<SessionSlot>(Arc::new(std::sync::Mutex::new(None)));
             Ok(())
         })

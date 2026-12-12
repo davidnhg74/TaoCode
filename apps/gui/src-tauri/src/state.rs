@@ -252,3 +252,102 @@ mod tests {
         assert!(PERMISSION_TIMEOUT <= Duration::from_secs(60 * 60));
     }
 }
+
+/// Where the last project is remembered, under the user's `~/.tao`.
+///
+/// The app opened with no project chosen every single time, and the composer
+/// is disabled without one — so every launch began with a dead text box and
+/// no explanation beyond a placeholder. Remembering the last folder is what
+/// makes relaunching cheap, which matters more now that conversations survive
+/// a restart and are worth coming back to.
+pub const GUI_STATE_FILE: &str = "gui.json";
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuiState {
+    /// Last project opened. Absolute, as the core resolved it.
+    #[serde(default)]
+    pub last_workspace: Option<PathBuf>,
+}
+
+impl GuiState {
+    fn path() -> Option<PathBuf> {
+        std::env::var_os("HOME").map(|h| {
+            PathBuf::from(h)
+                .join(taocode_core::config::PROJECT_DIR)
+                .join(GUI_STATE_FILE)
+        })
+    }
+
+    /// Reads it. Anything unreadable is treated as "nothing remembered":
+    /// a convenience cache must never be why the app will not start.
+    pub fn load() -> Self {
+        let Some(p) = Self::path() else {
+            return Self::default();
+        };
+        std::fs::read_to_string(p)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        let Some(p) = Self::path() else { return };
+        if let Some(parent) = p.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(body) = serde_json::to_string_pretty(self) {
+            // Best effort. Failing to remember a folder is not worth failing
+            // the action the user actually asked for.
+            let _ = std::fs::write(p, body);
+        }
+    }
+
+    /// The remembered folder, if it is still a folder.
+    ///
+    /// Checked rather than trusted: a project can be moved, renamed, deleted,
+    /// or sit on a volume that is not mounted yet. Restoring a path that no
+    /// longer exists would put the app in a state where it believes it has a
+    /// project and every tool call fails.
+    pub fn usable_workspace(&self) -> Option<PathBuf> {
+        self.last_workspace.clone().filter(|p| p.is_dir())
+    }
+}
+
+#[cfg(test)]
+mod gui_state_tests {
+    use super::*;
+
+    #[test]
+    fn a_remembered_folder_that_no_longer_exists_is_not_restored() {
+        let s = GuiState {
+            last_workspace: Some(PathBuf::from("/definitely/not/here")),
+        };
+        assert_eq!(s.usable_workspace(), None);
+    }
+
+    #[test]
+    fn a_folder_that_still_exists_is_restored() {
+        let dir = std::env::temp_dir();
+        let s = GuiState {
+            last_workspace: Some(dir.clone()),
+        };
+        assert_eq!(s.usable_workspace(), Some(dir));
+    }
+
+    #[test]
+    fn nothing_remembered_means_nothing_restored() {
+        assert_eq!(GuiState::default().usable_workspace(), None);
+    }
+
+    #[test]
+    fn a_file_is_not_mistaken_for_a_project() {
+        let f = std::env::temp_dir().join("taocode-gui-state-probe.txt");
+        std::fs::write(&f, b"x").unwrap();
+        let s = GuiState {
+            last_workspace: Some(f.clone()),
+        };
+        assert_eq!(s.usable_workspace(), None);
+        let _ = std::fs::remove_file(f);
+    }
+}

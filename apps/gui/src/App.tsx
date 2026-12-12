@@ -391,6 +391,32 @@ export default function App() {
           />
         ) : (
           <>
+            {blocked && (
+              <div className="setup" role="status">
+                <div className="setup__body">
+                  <strong className="setup__title">
+                    {!settings.hasKey
+                      ? "Add your Chutes API key to start"
+                      : "Choose a project folder to start"}
+                  </strong>
+                  <span className="setup__lede">
+                    {!settings.hasKey
+                      ? "Tao Code ships with no key and no account. Paste your own cpk_ key in Settings; it is stored in the macOS Keychain and goes nowhere but llm.chutes.ai."
+                      : "Pick the folder the agent should work in. It reads and edits files there, so choose a project you have committed."}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn--primary"
+                  onClick={() => {
+                    if (settings.hasKey) onPickFolder();
+                    else setView("settings");
+                  }}
+                >
+                  {settings.hasKey ? "Choose folder…" : "Open Settings"}
+                </button>
+              </div>
+            )}
             {settings.planMode && (
               <div className="plan-banner" role="status">
                 <span className="plan-banner__mark">◆</span>

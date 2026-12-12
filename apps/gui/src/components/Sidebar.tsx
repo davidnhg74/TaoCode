@@ -108,13 +108,6 @@ export function Sidebar({
 
       <div className="sidebar__spacer" />
 
-      {!settings.hasKey && (
-        <button className="nudge" onClick={onOpenSettings}>
-          <strong>Add your API key</strong>
-          <span>Tao Code needs your own Chutes key to run.</span>
-        </button>
-      )}
-
       <div className="sidebar__actions">
         <button className="btn btn--ghost btn--wide" onClick={onNewChat} disabled={busy}>
           New conversation

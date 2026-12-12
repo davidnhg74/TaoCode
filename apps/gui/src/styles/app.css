@@ -1260,3 +1260,36 @@ body {
   font-family: var(--font-mono);
   color: var(--text-tertiary);
 }
+
+/* ---------- first-run setup ---------- */
+
+/* Shown when the app cannot be used at all. Deliberately not styled as a
+   warning: nothing has gone wrong, a step is simply missing. */
+.setup {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  margin: var(--space-5);
+  padding: var(--space-4);
+  border: var(--border-width) solid var(--accent-dim);
+  border-radius: var(--radius-panel);
+  background: var(--accent-wash);
+}
+
+.setup__body {
+  display: grid;
+  gap: var(--space-1);
+  flex: 1;
+  min-width: 0;
+}
+
+.setup__title {
+  color: var(--text-primary);
+  font-size: var(--text-md);
+}
+
+.setup__lede {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+}
