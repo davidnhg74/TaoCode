@@ -338,6 +338,34 @@ function CodeBlock({
   );
 }
 
+/**
+ * Puts `text` on the clipboard, reporting whether it got there.
+ *
+ * `navigator.clipboard` is absent outside a secure context, and in a webview
+ * that can mean reading `.writeText` throws here and now rather than
+ * returning a promise that rejects. A rejection handler alone would miss
+ * that, and a release build has no inspector to ask, so every way this can
+ * fail is funnelled into one `false`.
+ *
+ * The clipboard is a parameter so this can be tested without a DOM.
+ */
+export async function copyText(
+  text: string,
+  clipboard: Pick<Clipboard, "writeText"> | undefined = globalThis.navigator
+    ?.clipboard,
+): Promise<boolean> {
+  try {
+    const written = clipboard?.writeText(text);
+    if (!written) {
+      return false;
+    }
+    await written;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function CopyButton({
   text,
   label = "Copy",
@@ -351,21 +379,13 @@ export function CopyButton({
       className="ghost ghost--sm"
       onClick={(e) => {
         const button = e.currentTarget;
-        void navigator.clipboard.writeText(text).then(
-          () => {
-            button.textContent = "Copied";
-            setTimeout(() => {
-              button.textContent = label;
-            }, 1200);
-          },
-          () => {
-            // Say so rather than appearing to have worked.
-            button.textContent = "Copy failed";
-            setTimeout(() => {
-              button.textContent = label;
-            }, 1600);
-          },
-        );
+        void copyText(text).then((ok) => {
+          // Say so rather than appearing to have worked.
+          button.textContent = ok ? "Copied" : "Copy failed";
+          setTimeout(() => {
+            button.textContent = label;
+          }, ok ? 1200 : 1600);
+        });
       }}
     >
       {label}

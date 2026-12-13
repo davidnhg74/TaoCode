@@ -7,7 +7,7 @@
  */
 
 import { describe, expect, test } from "vitest";
-import { isSafeHref, parseBlocks, parseInline } from "./markdown";
+import { copyText, isSafeHref, parseBlocks, parseInline } from "./markdown";
 
 describe("link safety", () => {
   test("ordinary web and mail links are allowed", () => {
@@ -183,5 +183,51 @@ describe("inline", () => {
     expect(parseInline("2 * 3 = 6")).toEqual([
       { kind: "text", text: "2 * 3 = 6" },
     ]);
+  });
+});
+
+describe("copying to the clipboard", () => {
+  test("a successful write reports success", async () => {
+    const written: string[] = [];
+    const ok = await copyText("hello", {
+      writeText: async (t: string) => {
+        written.push(t);
+      },
+    });
+    expect(ok).toBe(true);
+    expect(written).toEqual(["hello"]);
+  });
+
+  test("no clipboard at all is a failure, not a crash", async () => {
+    // What a non-secure context looks like: the property is simply absent.
+    expect(await copyText("hello", undefined)).toBe(false);
+  });
+
+  test("a writeText that throws synchronously is a failure, not a crash", async () => {
+    // A rejection handler alone would miss this and the button would say
+    // nothing, which in a release build with no inspector is undebuggable.
+    expect(
+      await copyText("hello", {
+        writeText: (() => {
+          throw new TypeError("not a function");
+        }) as unknown as Clipboard["writeText"],
+      }),
+    ).toBe(false);
+  });
+
+  test("a rejected write is a failure", async () => {
+    expect(
+      await copyText("hello", {
+        writeText: () => Promise.reject(new Error("denied")),
+      }),
+    ).toBe(false);
+  });
+
+  test("a writeText returning nothing is a failure", async () => {
+    expect(
+      await copyText("hello", {
+        writeText: (() => undefined) as unknown as Clipboard["writeText"],
+      }),
+    ).toBe(false);
   });
 });
