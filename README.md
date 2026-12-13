@@ -271,6 +271,30 @@ The cost of that approach is coverage: tables, images and inline HTML are not
 supported, and anything unrecognised is shown as written. That is what the app
 did for everything before, and it is never wrong, only plain.
 
+### The keychain asks again after every rebuild
+
+A macOS keychain item's access control names the exact binary that created it.
+`tauri build` and `cargo install` sign **ad-hoc**, producing a new identity on
+every build, so each rebuild looks like a stranger and macOS raises an
+authorisation dialog. Leave one unanswered and the app appears to freeze at
+startup, because deciding whether a key exists means reading the keychain.
+
+Two things address it:
+
+```sh
+scripts/dev-sign.sh     # one self-signed identity, reused by every build
+```
+
+After running it once and choosing **Always Allow**, rebuilds stop asking,
+because they are signed by the same identity. This is a *development* problem:
+someone who downloads one release build and never rebuilds is asked once.
+
+Second, the keychain read is now **bounded**. It cannot wait forever, it says
+what it is waiting for after a second, and a blocked keychain reports itself as
+blocked rather than as a missing key — those need different responses, and
+"no API key" sends people to re-enter a key they already stored. Setting
+`CHUTES_API_KEY` skips the keychain completely.
+
 ### When a request stalls
 
 A streamed response that stops arriving used to hang forever. `reqwest`'s

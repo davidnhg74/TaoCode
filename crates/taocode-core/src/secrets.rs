@@ -35,6 +35,8 @@
 //! `git add -A` away from a public repository, and a tool that reads such a
 //! file teaches the habit of creating one.
 
+use std::time::Duration;
+
 use crate::errors::{Error, Result};
 
 /// Keychain service name. Changing this orphans stored keys.
@@ -135,8 +137,18 @@ pub fn validate_shape(raw: &str) -> Result<String> {
 
 /// Resolve the key: environment first, then the keychain.
 pub fn resolve() -> Result<ResolvedKey> {
+    resolve_with_notice(|| {})
+}
+
+/// Resolve the key, telling the caller if the keychain is making us wait.
+///
+/// `on_wait` fires at most once, and only when the keychain has already taken
+/// longer than a person would call instant. A frontend uses it to explain
+/// that macOS is asking for permission, which is the difference between an
+/// app that looks thoughtful and one that looks broken.
+pub fn resolve_with_notice(on_wait: impl FnOnce()) -> Result<ResolvedKey> {
     let from_env = std::env::var(crate::API_KEY_ENV).ok();
-    resolve_from(from_env.as_deref(), load_from_keychain)
+    resolve_from(from_env.as_deref(), || keychain_read(FETCH_WAIT, on_wait))
 }
 
 /// The precedence rule, with its sources injected.
@@ -176,7 +188,27 @@ fn resolve_from(
 /// Used by a settings UI, which should be able to show "a key is stored"
 /// without ever holding the key itself.
 pub fn is_configured() -> bool {
-    resolve().is_ok()
+    let from_env = std::env::var(crate::API_KEY_ENV).ok();
+    // The short limit, and a blocked keychain answers "no". This decides
+    // whether a window draws, and a window that will not draw is worse than
+    // one that briefly says the key is missing: the first is unexplainable,
+    // the second is corrected the moment the dialog is answered.
+    resolve_from(from_env.as_deref(), || keychain_read(PROBE_WAIT, || {})).is_ok()
+}
+
+/// Whether the keychain is currently refusing to answer.
+///
+/// Lets a frontend say "macOS is waiting for your permission" instead of the
+/// much less useful "no API key", which sends people to re-enter a key they
+/// already have.
+pub fn keychain_is_blocked() -> bool {
+    if std::env::var(crate::API_KEY_ENV).is_ok_and(|v| !v.trim().is_empty()) {
+        return false;
+    }
+    matches!(
+        keychain_read(PROBE_WAIT, || {}),
+        Err(Error::KeychainBlocked)
+    )
 }
 
 /// Store a key in the OS keychain, replacing any existing one.
@@ -202,17 +234,176 @@ pub fn forget() -> Result<()> {
     }
 }
 
-fn load_from_keychain() -> Result<Option<String>> {
-    let entry = match keyring::Entry::new(SERVICE, ACCOUNT) {
-        Ok(e) => e,
-        // A machine with no usable keychain is not an error here: the
-        // environment variable path must still work.
-        Err(_) => return Ok(None),
-    };
-    match entry.get_password() {
-        Ok(k) if !k.trim().is_empty() => Ok(Some(k.trim().to_string())),
-        Ok(_) | Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(Error::Endpoint(format!("cannot read the keychain: {e}"))),
+/// How long to wait on the keychain when actually fetching the key.
+///
+/// Long, because the honest case for a slow read is a user hunting for the
+/// dialog and typing their login password. Bounded, because the dishonest
+/// case is a dialog nobody will ever answer, and an unbounded wait there is
+/// indistinguishable from a crash.
+const FETCH_WAIT: Duration = Duration::from_secs(90);
+
+/// How long to wait when merely asking *whether* a key exists.
+///
+/// Short, because this runs at startup to decide whether the composer is
+/// usable. A question about configuration must not be able to freeze a
+/// window; being wrong for a moment is better than not drawing at all.
+const PROBE_WAIT: Duration = Duration::from_secs(3);
+
+/// How long before the caller is told the wait is on the keychain.
+const NOTICE_AFTER: Duration = Duration::from_secs(1);
+
+/// Read the keychain without the possibility of waiting forever.
+///
+/// `keyring` is synchronous and blocks inside the system call, so there is no
+/// timeout to pass it and nothing to cancel. The read therefore happens on its
+/// own thread and this function stops listening when `limit` passes. The
+/// thread is left to finish on its own: it is blocked in the OS, killing it is
+/// not possible, and it holds nothing the caller needs.
+///
+/// `on_wait` fires once if the read is slow enough to be worth mentioning,
+/// so a frontend can explain the dialog rather than appearing to hang.
+fn keychain_read(limit: Duration, on_wait: impl FnOnce()) -> Result<Option<String>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // Built inside the thread so nothing has to cross it.
+        let out = match keyring::Entry::new(SERVICE, ACCOUNT) {
+            // A machine with no usable keychain is not an error here: the
+            // environment variable path must still work.
+            Err(_) => Ok(None),
+            Ok(entry) => match entry.get_password() {
+                Ok(k) if !k.trim().is_empty() => Ok(Some(k.trim().to_string())),
+                Ok(_) | Err(keyring::Error::NoEntry) => Ok(None),
+                Err(e) => Err(format!("cannot read the keychain: {e}")),
+            },
+        };
+        // The receiver is gone when we timed out. That is expected.
+        let _ = tx.send(out);
+    });
+
+    match rx.recv_timeout(NOTICE_AFTER) {
+        Ok(result) => return result.map_err(Error::Endpoint),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(None),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => on_wait(),
+    }
+
+    match rx.recv_timeout(limit.saturating_sub(NOTICE_AFTER)) {
+        Ok(result) => result.map_err(Error::Endpoint),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Ok(None),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(Error::KeychainBlocked),
+    }
+}
+
+#[cfg(test)]
+mod blocking_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::RecvTimeoutError;
+
+    /// The shape of `keychain_read`'s wait, without the keychain.
+    ///
+    /// The real call blocks inside a system dialog that cannot be summoned
+    /// from a test, so what is pinned here is the part that was wrong: a wait
+    /// that ends, a notice that fires once, and a timeout reported as the
+    /// keychain being blocked rather than as a missing key.
+    fn bounded_wait(
+        answer_after: Option<Duration>,
+        limit: Duration,
+        on_wait: impl FnOnce(),
+    ) -> Result<Option<String>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            if let Some(d) = answer_after {
+                std::thread::sleep(d);
+                let _ = tx.send(Some("cpk_answered".to_string()));
+            } else {
+                // Never answers. This is the unanswered dialog.
+                std::thread::sleep(Duration::from_secs(3600));
+            }
+        });
+        match rx.recv_timeout(NOTICE_AFTER.min(limit)) {
+            Ok(v) => return Ok(v),
+            Err(RecvTimeoutError::Disconnected) => return Ok(None),
+            Err(RecvTimeoutError::Timeout) => on_wait(),
+        }
+        match rx.recv_timeout(limit.saturating_sub(NOTICE_AFTER)) {
+            Ok(v) => Ok(v),
+            Err(RecvTimeoutError::Disconnected) => Ok(None),
+            Err(RecvTimeoutError::Timeout) => Err(Error::KeychainBlocked),
+        }
+    }
+
+    #[test]
+    fn a_keychain_that_never_answers_gives_up_instead_of_hanging() {
+        // The original bug: an unanswered dialog froze the app at startup,
+        // and `security` itself timed out at the shell.
+        let started = std::time::Instant::now();
+        let out = bounded_wait(None, Duration::from_millis(300), || {});
+        assert!(matches!(out, Err(Error::KeychainBlocked)), "{out:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_blocked_keychain_is_not_reported_as_a_missing_key() {
+        // These need different messages. "No API key" sends someone to paste
+        // in a key they already stored; the real fix is answering a dialog.
+        let out = bounded_wait(None, Duration::from_millis(200), || {});
+        assert!(!matches!(out, Err(Error::NoApiKey)));
+        let text = out.unwrap_err().to_string();
+        assert!(text.contains("Always Allow"), "{text}");
+        assert!(text.contains("CHUTES_API_KEY"), "{text}");
+    }
+
+    #[test]
+    fn a_slow_but_answered_keychain_still_returns_the_key() {
+        // Someone finding the dialog and typing their password is slow and
+        // correct. Cutting them off would be the opposite bug.
+        let out = bounded_wait(
+            Some(Duration::from_millis(150)),
+            Duration::from_secs(5),
+            || {},
+        );
+        assert_eq!(out.unwrap().as_deref(), Some("cpk_answered"));
+    }
+
+    #[test]
+    fn the_wait_is_announced_once_and_only_when_it_is_slow() {
+        static FIRED: AtomicUsize = AtomicUsize::new(0);
+        // Fast enough to need no explanation.
+        let _ = bounded_wait(
+            Some(Duration::from_millis(1)),
+            Duration::from_secs(2),
+            || {
+                FIRED.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+        assert_eq!(
+            FIRED.load(Ordering::SeqCst),
+            0,
+            "announced a wait nobody felt"
+        );
+
+        let _ = bounded_wait(None, Duration::from_millis(200), || {
+            FIRED.fetch_add(1, Ordering::SeqCst);
+        });
+        assert_eq!(
+            FIRED.load(Ordering::SeqCst),
+            1,
+            "should announce exactly once"
+        );
+    }
+
+    #[test]
+    fn probing_for_a_key_is_bounded_far_tighter_than_fetching_one() {
+        // A question about configuration runs at startup and must not be able
+        // to hold a window shut; an actual fetch can afford to wait for a
+        // person to type a password.
+        assert!(PROBE_WAIT < FETCH_WAIT);
+        assert!(PROBE_WAIT <= Duration::from_secs(5));
+        assert!(NOTICE_AFTER < PROBE_WAIT);
     }
 }
 

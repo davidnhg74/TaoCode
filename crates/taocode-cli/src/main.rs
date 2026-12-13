@@ -174,7 +174,12 @@ async fn run(cli: Cli) -> taocode_core::Result<()> {
         Workspace::new(&project).map_err(|e| taocode_core::Error::Endpoint(e.to_string()))?;
     let settings = Settings::load(&project)?;
 
-    let key = secrets::resolve()?;
+    let key = secrets::resolve_with_notice(|| {
+        eprintln!(
+            "Waiting for the macOS keychain. There is probably a dialog asking for \
+             your password \u{2014} choose Always Allow. Set CHUTES_API_KEY to skip it."
+        );
+    })?;
     let base_url = settings
         .base_url
         .as_deref()
@@ -858,7 +863,12 @@ fn auth(action: &AuthAction, style: &Style) -> taocode_core::Result<()> {
             }
             Ok(())
         }
-        AuthAction::Status => match secrets::resolve() {
+        AuthAction::Status => match secrets::resolve_with_notice(|| {
+            eprintln!(
+                "Waiting for the macOS keychain. There is probably a dialog asking for \
+             your password \u{2014} choose Always Allow. Set CHUTES_API_KEY to skip it."
+            );
+        }) {
             Ok(k) => {
                 println!("key {} (from {})", style.green(&k.redacted()), k.source);
                 Ok(())
@@ -872,7 +882,12 @@ fn auth(action: &AuthAction, style: &Style) -> taocode_core::Result<()> {
 }
 
 async fn models(query: Option<&str>, style: &Style) -> taocode_core::Result<()> {
-    let key = secrets::resolve()?;
+    let key = secrets::resolve_with_notice(|| {
+        eprintln!(
+            "Waiting for the macOS keychain. There is probably a dialog asking for \
+             your password \u{2014} choose Always Allow. Set CHUTES_API_KEY to skip it."
+        );
+    })?;
     let client = ChutesClient::new(taocode_core::DEFAULT_BASE_URL, key.expose())?;
     let catalog = client.catalog().await?;
 
@@ -924,7 +939,12 @@ async fn status(cli: &Cli, style: &Style) -> taocode_core::Result<()> {
     let project = project_root(cli)?;
     println!("project      {}", project.display());
 
-    match secrets::resolve() {
+    match secrets::resolve_with_notice(|| {
+        eprintln!(
+            "Waiting for the macOS keychain. There is probably a dialog asking for \
+             your password \u{2014} choose Always Allow. Set CHUTES_API_KEY to skip it."
+        );
+    }) {
         Ok(k) => println!("key          {} (from {})", k.redacted(), k.source),
         Err(_) => println!("key          {}", style.red("none — run `tao auth login`")),
     }

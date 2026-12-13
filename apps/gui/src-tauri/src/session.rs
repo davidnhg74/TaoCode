@@ -184,7 +184,9 @@ impl Session {
         plan: taocode_core::PlanFlag,
         resume: Option<SessionRecord>,
     ) -> Result<Self> {
-        let key = taocode_core::secrets::resolve()?;
+        let key = taocode_core::secrets::resolve_with_notice(|| {
+            eprintln!("waiting for the macOS keychain: a permission dialog is probably open");
+        })?;
         let settings = Settings::load(root)?;
         let base_url = settings
             .base_url

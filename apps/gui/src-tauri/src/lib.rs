@@ -63,7 +63,9 @@ fn load_settings(state: &AppState, slot: &SessionSlot) -> GuiSettings {
         .unwrap_or_default()
         .unwrap_or_default();
 
-    let (key_source, key_hint) = match secrets::resolve() {
+    let (key_source, key_hint) = match secrets::resolve_with_notice(|| {
+        eprintln!("waiting for the macOS keychain: a permission dialog is probably open");
+    }) {
         Ok(k) => {
             let src = match k.source {
                 secrets::KeySource::Environment => "CHUTES_API_KEY environment variable",
@@ -214,7 +216,10 @@ fn key_clear(
 /// The model picker's rows, with live prices from the API.
 #[tauri::command]
 async fn models_list(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<ModelRow>> {
-    let key = secrets::resolve().map_err(to_msg)?;
+    let key = secrets::resolve_with_notice(|| {
+        eprintln!("waiting for the macOS keychain: a permission dialog is probably open");
+    })
+    .map_err(to_msg)?;
     let base_url = state
         .workspace_path()
         .and_then(|r| Settings::load(&r).ok())
@@ -240,7 +245,10 @@ async fn models_list(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<ModelRow>
 /// support, which is why advertising is not enough to go on.
 #[tauri::command]
 async fn model_verify(state: State<'_, Arc<AppState>>, id: String) -> CmdResult<ModelRow> {
-    let key = secrets::resolve().map_err(to_msg)?;
+    let key = secrets::resolve_with_notice(|| {
+        eprintln!("waiting for the macOS keychain: a permission dialog is probably open");
+    })
+    .map_err(to_msg)?;
     let base_url = state
         .workspace_path()
         .and_then(|r| Settings::load(&r).ok())

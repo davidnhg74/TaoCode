@@ -25,6 +25,22 @@ pub enum Error {
     )]
     NoApiKey,
 
+    /// The OS keychain did not answer in time.
+    ///
+    /// On macOS a keychain item's access list names the exact binary that
+    /// created it. A rebuilt or reinstalled binary is a different one, so the
+    /// system raises an authorisation dialog — and until somebody answers it,
+    /// the read simply does not return. Observed: an unanswered dialog froze
+    /// the desktop app at startup, because deciding whether to enable the
+    /// composer reads the key.
+    #[error(
+        "the macOS keychain did not respond. There is probably a dialog \
+         waiting for your password — look for \"wants to use your confidential \
+         information\" and choose Always Allow. To skip the keychain entirely, \
+         set CHUTES_API_KEY in your environment."
+    )]
+    KeychainBlocked,
+
     /// Transport failure: DNS, TLS, timeout, connection reset.
     #[error("network error talking to Chutes: {0}")]
     Transport(String),
