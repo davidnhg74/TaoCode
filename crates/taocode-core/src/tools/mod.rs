@@ -200,7 +200,12 @@ impl ToolRegistry {
                 self.names().join(", ")
             ))
         })?;
-        let out = tool.run(ws, args)?;
+        // Errors are capped too. A failure message can carry output with it —
+        // the shell tool puts a killed command's partial output in its error —
+        // and that path would otherwise bypass the cap entirely.
+        let out = tool
+            .run(ws, args)
+            .map_err(|e| ToolError::new(truncate(e.0)))?;
         Ok(truncate(out))
     }
 }
@@ -471,6 +476,38 @@ mod tests {
         assert_eq!(opt_bool(&json!({"x": "true"}), "x").unwrap(), Some(true));
         assert_eq!(opt_bool(&json!({"x": false}), "x").unwrap(), Some(false));
         assert!(opt_bool(&json!({"x": 1}), "x").is_err());
+    }
+
+    #[test]
+    fn an_oversized_error_is_truncated_too() {
+        // The shell tool reports a killed command's partial output inside its
+        // error. That text reaches the model exactly like a success would, so
+        // it has to obey the same cap.
+        let dir = std::env::temp_dir().join(format!("taocode-errcap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ws = crate::workspace::Workspace::new(&dir).unwrap();
+        let reg = ToolRegistry::builtin();
+        let e = reg
+            .run(
+                "bash",
+                &ws,
+                &json!({
+                    "command": "head -c 1048576 /dev/zero | tr '\\0' 'z'; sleep 30",
+                    "timeout_secs": 1
+                }),
+            )
+            .unwrap_err();
+        assert!(e.0.contains("timed out"), "{}", &e.0[..e.0.len().min(120)]);
+        assert!(
+            e.0.len() <= MAX_OUTPUT + 500,
+            "error carried {} bytes, cap is {MAX_OUTPUT}",
+            e.0.len()
+        );
+        assert!(
+            e.0.contains("truncated"),
+            "the model must be told it was cut"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -20,6 +20,8 @@
 
 use std::io::Read;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -38,6 +40,55 @@ const MAX_TIMEOUT_SECS: u64 = 600;
 
 /// How often the child is polled while waiting.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// Most output kept in memory, whatever the command produces.
+///
+/// The pipes are still read past this point — a command blocked on a write
+/// nobody drains is the deadlock this exists to avoid — but the extra bytes are
+/// discarded instead of held. The limit is well above
+/// [`super::MAX_OUTPUT`](crate::tools::MAX_OUTPUT), so what the model sees is
+/// decided by that cap and not by this one.
+const MAX_CAPTURE: usize = 4 * super::MAX_OUTPUT;
+
+/// How long to wait for the reader threads to finish once the child has gone.
+///
+/// A command can leave a background process holding the write end of the pipe
+/// open after the shell itself exits. Reading to end would then block forever,
+/// which is the hang this whole module exists to prevent, so the readers are
+/// given a short grace period and whatever they have collected is used.
+const DRAIN_GRACE: Duration = Duration::from_millis(500);
+
+/// Reads a pipe into a shared buffer until it closes.
+///
+/// The buffer is shared rather than returned so that output collected before a
+/// kill, or before the grace period ran out, is still available. The returned
+/// flag is set once the pipe has closed and everything in it has been read.
+fn drain(pipe: Option<impl Read + Send + 'static>, into: Arc<Mutex<Vec<u8>>>) -> Arc<AtomicBool> {
+    let done = Arc::new(AtomicBool::new(true));
+    let Some(mut pipe) = pipe else { return done };
+    done.store(false, Ordering::SeqCst);
+    let signal = Arc::clone(&done);
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if let Ok(mut buf) = into.lock() {
+                        let room = MAX_CAPTURE.saturating_sub(buf.len());
+                        if room > 0 {
+                            buf.extend_from_slice(&chunk[..n.min(room)]);
+                        }
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+        signal.store(true, Ordering::SeqCst);
+    });
+    done
+}
 
 pub struct Bash;
 
@@ -114,6 +165,15 @@ impl super::Tool for Bash {
             .spawn()
             .map_err(|e| ToolError::new(format!("cannot run bash: {e}")))?;
 
+        // Both pipes are drained while the command runs. A pipe holds about
+        // 64 KiB; a command that writes more than that blocks on the write
+        // until someone reads, so reading only after exit turns any chatty
+        // command into a command that never exits.
+        let out_buf = Arc::new(Mutex::new(Vec::new()));
+        let err_buf = Arc::new(Mutex::new(Vec::new()));
+        let out_done = drain(child.stdout.take(), Arc::clone(&out_buf));
+        let err_done = drain(child.stderr.take(), Arc::clone(&err_buf));
+
         let started = Instant::now();
         let status = loop {
             match child.try_wait() {
@@ -130,15 +190,24 @@ impl super::Tool for Bash {
             }
         };
 
+        // The child has gone, but a reader may still be finishing the tail of
+        // the pipe. Wait for both to close, and no longer than the grace period
+        // in case something else is still holding the write end open.
+        let drain_until = Instant::now() + DRAIN_GRACE;
+        while !(out_done.load(Ordering::SeqCst) && err_done.load(Ordering::SeqCst)) {
+            if Instant::now() >= drain_until {
+                break;
+            }
+            std::thread::sleep(POLL_INTERVAL);
+        }
+
         let mut out = String::new();
-        if let Some(mut stdout) = child.stdout.take() {
-            let mut buf = Vec::new();
-            let _ = stdout.read_to_end(&mut buf);
+        {
+            let buf = out_buf.lock().unwrap_or_else(|e| e.into_inner());
             out.push_str(&String::from_utf8_lossy(&buf));
         }
-        if let Some(mut stderr) = child.stderr.take() {
-            let mut buf = Vec::new();
-            let _ = stderr.read_to_end(&mut buf);
+        {
+            let buf = err_buf.lock().unwrap_or_else(|e| e.into_inner());
             let text = String::from_utf8_lossy(&buf);
             if !text.is_empty() {
                 if !out.is_empty() && !out.ends_with('\n') {
@@ -226,6 +295,25 @@ mod tests {
     }
 
     #[test]
+    fn a_command_with_more_output_than_the_pipe_holds_does_not_deadlock() {
+        let t = Tmp::new("bigout");
+        let start = std::time::Instant::now();
+        let out = Bash
+            .run(
+                &t.ws(),
+                // 1 MiB on stdout: far more than a 64 KiB pipe buffer holds.
+                &json!({"command": "head -c 1048576 /dev/zero | tr '\\0' 'x'", "timeout_secs": 5}),
+            )
+            .unwrap();
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(4),
+            "a command that only prints should not reach the timeout; took {elapsed:?}"
+        );
+        assert!(out.contains("exit=0"), "{}", &out[..out.len().min(300)]);
+    }
+
+    #[test]
     fn captures_stderr_too() {
         let t = Tmp::new("stderr");
         let out = Bash
@@ -265,6 +353,50 @@ mod tests {
             started.elapsed() < Duration::from_secs(10),
             "took {:?}",
             started.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_background_process_holding_the_pipe_does_not_hang_the_tool() {
+        // The shell exits immediately but leaves a child holding the write end
+        // of stdout open. Reading to end would block for the full sleep; the
+        // grace period bounds it instead.
+        let t = Tmp::new("orphan");
+        let started = Instant::now();
+        let out = Bash
+            .run(
+                &t.ws(),
+                &json!({"command": "echo first; sleep 30 & disown; exit 0", "timeout_secs": 30}),
+            )
+            .unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "took {:?}",
+            started.elapsed()
+        );
+        assert!(out.contains("first"), "{out}");
+    }
+
+    #[test]
+    fn output_far_past_the_cap_is_bounded_and_prompt() {
+        let t = Tmp::new("cap");
+        let started = Instant::now();
+        let out = Bash
+            .run(
+                &t.ws(),
+                // 8 MiB, well past MAX_CAPTURE.
+                &json!({"command": "head -c 8388608 /dev/zero | tr '\\0' 'y'", "timeout_secs": 30}),
+            )
+            .unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "took {:?}",
+            started.elapsed()
+        );
+        assert!(
+            out.len() <= MAX_CAPTURE + 100,
+            "kept {} bytes, cap is {MAX_CAPTURE}",
+            out.len()
         );
     }
 
