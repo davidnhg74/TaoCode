@@ -328,6 +328,12 @@ or, when nothing did:
 nothing on disk changed, no command ran
 ```
 
+The file list covers edits made with the file tools. A command can write
+anything, and that write never passes through them — so when a command ran, the
+summary says so rather than implying the list is complete. Observed in a real
+run: it reported two files changed while `git` showed three, because the third
+was rewritten by a python heredoc inside `bash`.
+
 This is recorded by the tool layer, not written by the model. That is the whole
 point: a reply is the model's account of itself and cannot be checked against
 itself. A model that says "I have prepared a complete production package, stand

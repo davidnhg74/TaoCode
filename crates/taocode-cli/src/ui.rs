@@ -423,6 +423,10 @@ impl Renderer {
                 if e.files.len() == 1 { "file" } else { "files" },
                 e.files.join(", ")
             ));
+        } else if !e.commands.is_empty() {
+            // Not "nothing changed": a command can write anything, and saying
+            // nothing changed would be a claim this cannot support.
+            parts.push("no file edited directly".to_string());
         }
         if !e.commands.is_empty() {
             parts.push(format!(
@@ -440,7 +444,20 @@ impl Renderer {
                     .join(" ; ")
             ));
         }
-        s.dim(&parts.join(" · "))
+        let line = s.dim(&parts.join(" · "));
+        if e.commands.is_empty() {
+            return line;
+        }
+        // Commands are opaque. A shell can write a file, and that write does
+        // not pass through the file tools, so it never reaches `files`.
+        // Observed: a run reported two files changed while git showed three,
+        // because the third was rewritten by a python heredoc inside bash. A
+        // summary whose whole purpose is to be trusted must not overstate
+        // what it actually knows.
+        format!(
+            "{line}\n{}",
+            s.dim("file list covers the file tools only; commands may have changed more")
+        )
     }
 }
 
@@ -488,6 +505,44 @@ mod effects_summary_tests {
     }
 
     #[test]
+    fn a_turn_that_ran_commands_does_not_claim_the_file_list_is_complete() {
+        // A real run reported "2 files changed" while git showed three: the
+        // third was rewritten by a python heredoc inside bash, which never
+        // touches the file tools and so never reaches `files`.
+        let e = Effects {
+            files: vec!["a.txt".into()],
+            commands: vec!["python3 -c \"open('b.txt','w').write('x')\"".into()],
+        };
+        let out = plain().effects_summary(&e);
+        assert!(out.contains("commands may have changed more"), "{out}");
+    }
+
+    #[test]
+    fn a_turn_with_no_commands_makes_no_excuses() {
+        // Without a shell in the turn, the file list really is complete, and
+        // hedging there would train people to ignore the caveat.
+        let e = Effects {
+            files: vec!["a.txt".into()],
+            commands: Vec::new(),
+        };
+        let out = plain().effects_summary(&e);
+        assert!(!out.contains("may have changed more"), "{out}");
+    }
+
+    #[test]
+    fn commands_with_no_file_edits_do_not_claim_nothing_changed() {
+        // "nothing changed" would be a claim this cannot support: the command
+        // may have written anything.
+        let e = Effects {
+            files: Vec::new(),
+            commands: vec!["sh deploy.sh".into()],
+        };
+        let out = plain().effects_summary(&e);
+        assert!(out.contains("no file edited directly"), "{out}");
+        assert!(!out.contains("nothing on disk changed"), "{out}");
+    }
+
+    #[test]
     fn a_multi_line_command_is_flattened_and_shortened() {
         // A `python3 -c "..."` or a heredoc otherwise spills across the
         // terminal and buries the file list beside it.
@@ -496,11 +551,16 @@ mod effects_summary_tests {
             commands: vec!["python3 -c \"\nimport x\nassert x.f() == 1\nprint('ok')\n\"".into()],
         };
         let out = plain().effects_summary(&e);
+        // The caveat about commands is its own line. What must not wrap is
+        // the command itself, which is the first line.
+        let first = out.lines().next().unwrap();
+        assert!(first.contains("python3 -c"), "{first}");
+        // Flattened, not truncated: the newlines became spaces, which is
+        // what keeps the command on one line beside the file list.
         assert!(
-            !out.contains('\n'),
-            "summary must stay on one line: {out:?}"
+            first.contains("import x assert x.f() == 1"),
+            "should be flattened onto one line: {first:?}"
         );
-        assert!(out.contains("python3 -c"), "{out}");
     }
 
     #[test]
@@ -510,8 +570,9 @@ mod effects_summary_tests {
             commands: vec!["echo ".to_string() + &"x".repeat(300)],
         };
         let out = plain().effects_summary(&e);
-        assert!(out.contains('…'), "{out}");
-        assert!(out.chars().count() < 120, "{}", out.chars().count());
+        let first = out.lines().next().unwrap();
+        assert!(first.contains('…'), "{first}");
+        assert!(first.chars().count() < 120, "{}", first.chars().count());
     }
 
     #[test]
