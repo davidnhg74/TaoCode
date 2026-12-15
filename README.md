@@ -468,17 +468,19 @@ where it came from and who bills it.
 
 ### Where your key is stored
 
-- **macOS Keychain**, via a single random vault key. Individual secrets are then
-  sealed on disk with XChaCha20-Poly1305 under that key.
+- **macOS Keychain**, as a single entry: service `com.taocode.cli`, account
+  `chutes-api-key`. Nothing is sealed on disk, because nothing is written to
+  disk — there is one secret to hold, and the Keychain holds it.
 - **Never** written to a file in this repository, a dotfile in your home
   directory, a log, or a crash report.
 - **Never** transmitted anywhere except `https://llm.chutes.ai`. There is no
   telemetry, no analytics, and no phone-home of any kind.
 
 Honest limit on that: an attacker already running code as your user can ask the
-Keychain for the vault key exactly as Tao Code does. The security boundary is
-your user account, not the file. Encrypting on disk means the secrets file alone
-is useless, nothing more.
+Keychain for that entry exactly as Tao Code does. The security boundary is your
+user account, not the storage format. `crates/taocode-core/src/secrets.rs`
+records why a wrapped-key vault was considered and rejected: for a single secret
+it adds dependencies and a nonce discipline without moving that boundary.
 
 ---
 
