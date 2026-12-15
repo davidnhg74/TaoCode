@@ -48,6 +48,11 @@ pub struct ChutesClient {
     chat_url: String,
     models_url: String,
     api_key: String,
+    /// Where the key came from, when the caller knew. Carried only so that a
+    /// rejected key can say *which* key was rejected: "the one in your
+    /// environment" and "the one in your keychain" need different fixes, and
+    /// a user who is told neither has to guess. Never the key itself.
+    key_source: Option<crate::secrets::KeySource>,
 }
 
 impl std::fmt::Debug for ChutesClient {
@@ -56,6 +61,7 @@ impl std::fmt::Debug for ChutesClient {
         f.debug_struct("ChutesClient")
             .field("chat_url", &self.chat_url)
             .field("api_key", &"<redacted>")
+            .field("key_source", &self.key_source)
             .finish()
     }
 }
@@ -112,13 +118,28 @@ impl ChutesClient {
             chat_url: endpoint_for(base_url)?,
             models_url: models_endpoint_for(base_url)?,
             api_key,
+            key_source: None,
         })
+    }
+
+    /// Record where the key came from, so a 401 can name it.
+    ///
+    /// Separate from [`new`](Self::new) rather than a parameter on it: most
+    /// callers already hold a [`crate::secrets::ResolvedKey`] and can supply
+    /// this, but a caller holding a bare string — a settings pane validating
+    /// what someone just typed — honestly does not know, and should not have
+    /// to invent an answer.
+    #[must_use]
+    pub fn with_key_source(mut self, source: crate::secrets::KeySource) -> Self {
+        self.key_source = Some(source);
+        self
     }
 
     /// Client against the default Chutes endpoint, key from the environment.
     pub fn from_env() -> Result<Self> {
         let key = std::env::var(crate::API_KEY_ENV).map_err(|_| Error::NoApiKey)?;
-        Self::new(crate::DEFAULT_BASE_URL, key)
+        Ok(Self::new(crate::DEFAULT_BASE_URL, key)?
+            .with_key_source(crate::secrets::KeySource::Environment))
     }
 
     /// Fetch the model catalog, including live prices.
@@ -191,7 +212,7 @@ impl ChutesClient {
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
-            return Err(Self::api_error(status.as_u16(), &body));
+            return Err(Self::api_error(status.as_u16(), &body, self.key_source));
         }
 
         let mut assembler = StreamAssembler::new();
@@ -240,20 +261,19 @@ impl ChutesClient {
         if status.is_success() {
             Ok(body)
         } else {
-            Err(Self::api_error(status.as_u16(), &body))
+            Err(Self::api_error(status.as_u16(), &body, self.key_source))
         }
     }
 
     /// Build an API error, adding guidance for the statuses users actually hit.
-    fn api_error(status: u16, body: &str) -> Error {
+    fn api_error(status: u16, body: &str, key_source: Option<crate::secrets::KeySource>) -> Error {
         let mut truncated: String = body.chars().take(MAX_ERROR_BODY).collect();
         if body.len() > truncated.len() {
             truncated.push('…');
         }
+        let rejected = Self::rejected_key_hint(key_source);
         let hint = match status {
-            401 | 403 => {
-                " — check your Chutes API key (it should start with `cpk_`) and that it is still active"
-            }
+            401 | 403 => rejected.as_str(),
             402 => " — your Chutes account is out of credit; top it up at chutes.ai",
             404 => " — that model id may not exist; run `tao models` to list what is available",
             429 => " — rate limited by Chutes; wait and retry",
@@ -263,6 +283,39 @@ impl ChutesClient {
         Error::Api {
             status,
             body: format!("{truncated}{hint}"),
+        }
+    }
+
+    /// What to say when Chutes rejects the key, given where it came from.
+    ///
+    /// The source is the actionable part. A stale environment variable is the
+    /// failure this exists for: a process keeps the environment it was started
+    /// with, so rotating a key fixes every *new* shell and nothing already
+    /// running — and the old message sent that user to re-check a key file
+    /// that was already correct.
+    ///
+    /// Names the source, never the key, not even redacted: this string ends up
+    /// in logs and pasted issues, and the module's rule is that no part of the
+    /// key is formattable. `tao auth status` is where a user identifies which
+    /// key they have.
+    fn rejected_key_hint(key_source: Option<crate::secrets::KeySource>) -> String {
+        use crate::secrets::KeySource;
+        match key_source {
+            Some(KeySource::Environment) => format!(
+                " — Chutes rejected the key from the {} environment variable. \
+                 A running process keeps the value it started with, so if you \
+                 have rotated the key since, restart it. Confirm with \
+                 `tao auth status`.",
+                crate::API_KEY_ENV
+            ),
+            Some(KeySource::Keychain) => {
+                " — Chutes rejected the key from your system keychain. Store a \
+                 current one with `tao auth login`."
+                    .to_string()
+            }
+            None => " — check your Chutes API key (it should start with `cpk_`) and \
+                 that it is still active"
+                .to_string(),
         }
     }
 }
@@ -301,25 +354,73 @@ mod tests {
     #[test]
     fn api_errors_carry_actionable_hints() {
         assert!(
-            ChutesClient::api_error(401, "{}")
+            ChutesClient::api_error(401, "{}", None)
                 .to_string()
                 .contains("cpk_")
         );
         assert!(
-            ChutesClient::api_error(402, "{}")
+            ChutesClient::api_error(402, "{}", None)
                 .to_string()
                 .contains("credit")
         );
         assert!(
-            ChutesClient::api_error(429, "{}")
+            ChutesClient::api_error(429, "{}", None)
                 .to_string()
                 .contains("rate limited")
         );
     }
 
     #[test]
+    fn a_rejected_key_names_where_it_came_from() {
+        use crate::secrets::KeySource;
+
+        // The bug this exists for: a key was rotated, every new shell picked
+        // the new one up, and a process started earlier kept serving the old
+        // one. The old message sent that user to re-check a key file that was
+        // already correct, because nothing told them which key was refused.
+        let env = ChutesClient::api_error(401, "{}", Some(KeySource::Environment)).to_string();
+        assert!(
+            env.contains(crate::API_KEY_ENV),
+            "must name the variable: {env}"
+        );
+        assert!(
+            env.contains("restart"),
+            "must say a running process keeps its old value: {env}"
+        );
+
+        let kc = ChutesClient::api_error(401, "{}", Some(KeySource::Keychain)).to_string();
+        assert!(kc.contains("keychain"), "must name the keychain: {kc}");
+        assert!(
+            kc.contains("tao auth login"),
+            "must say how to replace it: {kc}"
+        );
+
+        // Each source sends the user somewhere different; that is the point.
+        assert_ne!(env, kc);
+    }
+
+    #[test]
+    fn a_rejected_key_error_carries_no_part_of_the_key() {
+        use crate::secrets::KeySource;
+
+        // http.rs's standing rule: no part of the key is formattable, not even
+        // a redacted prefix. These strings reach logs and pasted issues.
+        for source in [
+            None,
+            Some(KeySource::Environment),
+            Some(KeySource::Keychain),
+        ] {
+            let msg = ChutesClient::api_error(401, "{}", source).to_string();
+            assert!(
+                !msg.contains("cpk_live"),
+                "error quoted key material: {msg}"
+            );
+        }
+    }
+
+    #[test]
     fn long_error_bodies_are_truncated() {
-        let e = ChutesClient::api_error(500, &"x".repeat(100_000)).to_string();
+        let e = ChutesClient::api_error(500, &"x".repeat(100_000), None).to_string();
         assert!(
             e.len() < 1_000,
             "error body not truncated: {} chars",

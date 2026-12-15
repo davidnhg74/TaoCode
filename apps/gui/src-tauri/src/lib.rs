@@ -225,7 +225,9 @@ async fn models_list(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<ModelRow>
         .and_then(|r| Settings::load(&r).ok())
         .and_then(|s| s.base_url)
         .unwrap_or_else(|| taocode_core::client::DEFAULT_BASE_URL.to_string());
-    let client = taocode_core::ChutesClient::new(&base_url, key.expose()).map_err(to_msg)?;
+    let client = taocode_core::ChutesClient::new(&base_url, key.expose())
+        .map_err(to_msg)?
+        .with_key_source(key.source);
     let catalog = client.catalog().await.map_err(to_msg)?;
     let checks = taocode_core::verify::VerifyStore::load();
     Ok(catalog
@@ -254,7 +256,9 @@ async fn model_verify(state: State<'_, Arc<AppState>>, id: String) -> CmdResult<
         .and_then(|r| Settings::load(&r).ok())
         .and_then(|s| s.base_url)
         .unwrap_or_else(|| taocode_core::client::DEFAULT_BASE_URL.to_string());
-    let client = taocode_core::ChutesClient::new(&base_url, key.expose()).map_err(to_msg)?;
+    let client = taocode_core::ChutesClient::new(&base_url, key.expose())
+        .map_err(to_msg)?
+        .with_key_source(key.source);
 
     let catalog = client.catalog().await.map_err(to_msg)?;
     let info = catalog.resolve(Some(&id)).map_err(to_msg)?;

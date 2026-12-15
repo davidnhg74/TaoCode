@@ -193,7 +193,7 @@ impl Session {
             .clone()
             .unwrap_or_else(|| taocode_core::client::DEFAULT_BASE_URL.to_string());
 
-        let client = ChutesClient::new(&base_url, key.expose())?;
+        let client = ChutesClient::new(&base_url, key.expose())?.with_key_source(key.source);
         let catalog = client.catalog().await?;
 
         let requested = model_override

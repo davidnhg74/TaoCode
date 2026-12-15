@@ -184,7 +184,7 @@ async fn run(cli: Cli) -> taocode_core::Result<()> {
         .base_url
         .as_deref()
         .unwrap_or(taocode_core::DEFAULT_BASE_URL);
-    let client = ChutesClient::new(base_url, key.expose())?;
+    let client = ChutesClient::new(base_url, key.expose())?.with_key_source(key.source);
 
     let catalog = client.catalog().await?;
     let requested = cli.model.as_deref().or(settings.model.as_deref());
@@ -888,7 +888,8 @@ async fn models(query: Option<&str>, style: &Style) -> taocode_core::Result<()> 
              your password \u{2014} choose Always Allow. Set CHUTES_API_KEY to skip it."
         );
     })?;
-    let client = ChutesClient::new(taocode_core::DEFAULT_BASE_URL, key.expose())?;
+    let client = ChutesClient::new(taocode_core::DEFAULT_BASE_URL, key.expose())?
+        .with_key_source(key.source);
     let catalog = client.catalog().await?;
 
     let shown: Vec<_> = match query {
