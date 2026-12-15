@@ -283,6 +283,27 @@ export default function App() {
     [push],
   );
 
+  // Mirrors the Settings toggle. The backend refuses this while a turn is
+  // running, so the failure is reported where the user is already looking —
+  // the transcript — rather than swallowed. A toggle that appears to do
+  // nothing is the whole reason this control was hard to trust.
+  const onToggleBypass = useCallback(
+    (on: boolean) => {
+      void ipc
+        .setBypass(on)
+        .then(setSettings)
+        .catch((e: unknown) => {
+          push({
+            id: nextId(),
+            role: "notice",
+            text: "Could not change permission prompts: " + String(e),
+            tone: "error",
+          });
+        });
+    },
+    [push],
+  );
+
   const openHistory = useCallback(() => {
     void ipc
       .sessionsList()
@@ -394,6 +415,7 @@ export default function App() {
         onNewChat={onNewChat}
         onOpenHistory={openHistory}
         onTogglePlan={onTogglePlan}
+        onToggleBypass={onToggleBypass}
         onSaveTranscript={onSaveTranscript}
         canSaveTranscript={entries.length > 0}
       />

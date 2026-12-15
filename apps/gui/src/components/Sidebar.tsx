@@ -18,6 +18,12 @@ interface Props {
   onNewChat: () => void;
   onOpenHistory: () => void;
   onTogglePlan: (on: boolean) => void;
+  /**
+   * Mirrors the Settings pane's toggle. Unlike plan mode this takes effect on
+   * the next message, not mid-turn: the policy is fixed when the agent is
+   * built. The label says so rather than leaving the user to discover it.
+   */
+  onToggleBypass: (on: boolean) => void;
   onSaveTranscript: () => void;
   /** False when there is nothing worth saving yet. */
   canSaveTranscript: boolean;
@@ -33,6 +39,7 @@ export function Sidebar({
   onNewChat,
   onOpenHistory,
   onTogglePlan,
+  onToggleBypass,
   onSaveTranscript,
   canSaveTranscript,
 }: Props) {
@@ -126,6 +133,23 @@ export function Sidebar({
           }
         >
           {settings.planMode ? "Plan mode: on" : "Plan mode: off"}
+        </button>
+        <button
+          className={
+            settings.bypassPermissions
+              ? "btn btn--wide btn--bypass-on"
+              : "btn btn--ghost btn--wide"
+          }
+          onClick={() => onToggleBypass(!settings.bypassPermissions)}
+          title={
+            settings.bypassPermissions
+              ? "Prompts are off: the agent edits files and runs commands without asking. Click to turn them back on. Takes effect on your next message."
+              : "Skip every permission prompt. The agent will edit files and run shell commands without asking. Takes effect on your next message."
+          }
+        >
+          {settings.bypassPermissions
+            ? "Permission prompts: off"
+            : "Permission prompts: on"}
         </button>
         <button
           className="btn btn--ghost btn--wide"

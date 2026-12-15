@@ -92,7 +92,10 @@ body {
   padding-top: var(--space-7);
   background: var(--surface);
   border-right: var(--border-width) solid var(--border);
-  overflow: hidden;
+  /* x only. The `overflow` shorthand here used to reset both axes, which
+     silently undid the `overflow-y: auto` above and brought back the clipped
+     buttons that comment describes. */
+  overflow-x: hidden;
 }
 
 .sidebar__brand {
@@ -1206,6 +1209,19 @@ body {
 .btn--plan-on:hover:not(:disabled) {
   background: var(--plan-wash);
   border-color: var(--plan);
+}
+
+/* Reads as pressed while prompts are off, in the danger colour rather than
+   the plan colour: this state removes a safeguard instead of adding one. */
+.btn--bypass-on {
+  color: var(--danger);
+  background: var(--danger-wash);
+  border-color: var(--danger);
+}
+
+.btn--bypass-on:hover:not(:disabled) {
+  background: var(--danger-wash);
+  border-color: var(--danger);
 }
 
 .plan-banner {
