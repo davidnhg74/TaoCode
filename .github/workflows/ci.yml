@@ -79,6 +79,20 @@ jobs:
         working-directory: apps/gui
         run: pnpm build
 
+      # Builds the .app. This is the only step that compiles the Tauri crate
+      # with its codegen and validates the capability files, so it catches a
+      # malformed tauri.conf.json or a capability naming a permission that does
+      # not exist. It does NOT catch a permission that is merely absent: that
+      # is a runtime ACL denial and needs a driven webview to see.
+      #
+      # Debug profile on purpose. This is a structural check, not a release,
+      # and release LTO would roughly double the job for no extra signal.
+      # `--bundles app` because the .dmg target drives Finder through
+      # AppleScript, which needs an Automation grant a runner cannot give.
+      - name: Desktop app bundle
+        working-directory: apps/gui
+        run: pnpm tauri build --debug --bundles app
+
       - name: Confirm no API key is baked into the tree
         run: |
           # node_modules and dist exist by this point and are not ours to
