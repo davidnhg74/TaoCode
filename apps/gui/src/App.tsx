@@ -421,6 +421,15 @@ export default function App() {
       />
 
       <main className="main">
+        {/*
+          * The right pane's half of the title bar. `titleBarStyle: Overlay`
+          * means the webview covers the strip macOS would let you drag, and
+          * the sidebar's brand only covers the left column. In flow rather
+          * than positioned over the transcript: an absolute strip would make
+          * the top of the conversation unselectable, which is a worse trade
+          * than the whitespace.
+          */}
+        <div className="main__titlebar" data-tauri-drag-region aria-hidden="true" />
         {view === "history" ? (
           <History
             rows={sessions}

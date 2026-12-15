@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "What the main window is allowed to do. Deliberately short: this app's power is in its own commands, which are permissioned by the agent's own prompts, not by Tauri's ACL. Nothing here grants filesystem or shell access to the webview.",
+  "description": "What the main window is allowed to do. Deliberately short: this app's power is in its own commands, which are permissioned by the agent's own prompts, not by Tauri's ACL. Nothing here grants filesystem or shell access to the webview. start-dragging is the one window-mutating call granted, and only because the title bar is an overlay: without it the sidebar's drag region cannot move the window at all.",
   "windows": [
     "main"
   ],
@@ -9,6 +9,7 @@
     "core:default",
     "dialog:allow-open",
     "dialog:allow-save",
-    "opener:allow-open-url"
+    "opener:allow-open-url",
+    "core:window:allow-start-dragging"
   ]
 }

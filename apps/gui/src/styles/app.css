@@ -88,8 +88,9 @@ body {
   min-height: 0;
   overflow-y: auto;
   padding: var(--space-4);
-  /* Room for the traffic lights, since the title bar is an overlay. */
-  padding-top: var(--space-7);
+  /* The brand below owns the traffic-light strip instead, so that band is a
+     window handle rather than dead padding. See .sidebar__brand. */
+  padding-top: 0;
   background: var(--surface);
   border-right: var(--border-width) solid var(--border);
   /* x only. The `overflow` shorthand here used to reset both axes, which
@@ -100,8 +101,23 @@ body {
 
 .sidebar__brand {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: var(--space-2);
+  /* It is a window handle, not a label to select. */
+  cursor: default;
+  user-select: none;
+  /* Spans the whole top band and bleeds to the sidebar's edges. The title bar
+     is an overlay, so this is the only thing a user can grab to move the
+     window; a drag region the size of the words "Tao Code" is one you have to
+     already know about to find. The negative margin cancels the sidebar's
+     horizontal padding so the band reaches both edges. */
+  margin: 0 calc(-1 * var(--space-4));
+  padding: var(--space-7) var(--space-4) var(--space-2);
+}
+
+/* The drag region is the parent; children must not intercept the press. */
+.sidebar__brand > * {
+  pointer-events: none;
 }
 .sidebar__mark {
   font-family: var(--font-mono);
@@ -278,11 +294,23 @@ body {
   background: var(--surface-sunken);
 }
 
+/* Matches the band the sidebar's brand occupies, so the whole top edge of the
+   window can be grabbed. Height, not padding, so it cannot be collapsed by a
+   child's margin. */
+.main__titlebar {
+  flex: 0 0 var(--space-7);
+  height: var(--space-7);
+  cursor: default;
+  user-select: none;
+}
+
 .welcome {
   max-width: var(--transcript-max);
   width: 100%;
   margin: 0 auto;
-  padding: var(--space-7) var(--page-pad) 0;
+  /* The title-bar strip above now reserves the overlay's room, so this is
+     plain breathing space. It was var(--space-7) when it had to do both. */
+  padding: var(--space-4) var(--page-pad) 0;
 }
 .welcome__title {
   margin: 0;

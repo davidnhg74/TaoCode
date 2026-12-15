@@ -50,7 +50,15 @@ export function Sidebar({
 
   return (
     <aside className="sidebar">
-      <div className="sidebar__brand">
+      {/*
+        * The window has no native title bar to grab: tauri.conf.json sets
+        * `titleBarStyle: Overlay` and `hiddenTitle`, so the webview covers the
+        * strip macOS would otherwise let you drag. This element is the
+        * replacement. Its children are `pointer-events: none` in CSS, because
+        * Tauri reads the attribute off the element under the cursor and a bare
+        * child would swallow the drag.
+        */}
+      <div className="sidebar__brand" data-tauri-drag-region>
         <span className="sidebar__mark" aria-hidden="true">
           &gt;_
         </span>
