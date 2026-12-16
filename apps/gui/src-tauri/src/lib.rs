@@ -144,6 +144,14 @@ fn settings_set(
         .workspace_path()
         .ok_or("choose a project folder first — settings are saved inside it, in .tao/")?;
 
+    // A model change rebuilds the agent, because prices and the catalogue entry
+    // are fixed when it is constructed. That cannot happen under a running
+    // turn. The cap and the turn limit are read per turn, so they still go
+    // through: refusing them would be a restriction with no cause.
+    if model.is_some() && state.running.load(Ordering::SeqCst) {
+        return Err("stop the running turn before changing the model".into());
+    }
+
     let mut settings = Settings::load(&root).map_err(to_msg)?;
     if let Some(m) = model.as_deref() {
         let m = m.trim();

@@ -6,7 +6,7 @@
  * shows the cap when there is one, and says plainly when there is not.
  */
 
-import type { GuiSettings } from "../types";
+import type { GuiSettings, ModelRow } from "../types";
 
 interface Props {
   settings: GuiSettings;
@@ -14,6 +14,14 @@ interface Props {
   cacheHitRate: number | null;
   busy: boolean;
   onPickFolder: () => void;
+  /**
+   * The catalogue, or null while it is loading or unavailable. Null is not an
+   * error state to report: the sidebar simply shows the model as text, which
+   * is what it did before there was anything to pick from.
+   */
+  models: ModelRow[] | null;
+  /** Switches model. Refused by the backend while a turn is running. */
+  onPickModel: (id: string) => void;
   onOpenSettings: () => void;
   onNewChat: () => void;
   onOpenHistory: () => void;
@@ -35,6 +43,8 @@ export function Sidebar({
   cacheHitRate,
   busy,
   onPickFolder,
+  models,
+  onPickModel,
   onOpenSettings,
   onNewChat,
   onOpenHistory,
@@ -47,6 +57,21 @@ export function Sidebar({
   const pct = cap ? Math.min(100, (sessionUsd / cap) * 100) : 0;
   const near = cap !== null && sessionUsd >= cap * 0.8;
   const folderName = settings.workspace?.split("/").filter(Boolean).at(-1);
+
+  // Tool support is the filter that matters: the agent cannot work without it,
+  // so a model lacking it is not a choice. Being *verified* is not a filter.
+  // Nothing is verified until someone runs the check in Settings, and the store
+  // is empty on a fresh install, so gating on it left exactly one entry and no
+  // picker -- which is how this shipped the first time.
+  //
+  // The check's result is still worth saying, so it is a label on the option
+  // rather than a reason to hide it. The model in use is always included even
+  // if it somehow lacks tool support, because a picker that omits the current
+  // selection would misreport what is running.
+  const pickable = (models ?? []).filter(
+    (m) => m.supportsTools || m.id === settings.model,
+  );
+  const canPick = pickable.length > 1;
 
   return (
     <aside className="sidebar">
@@ -90,8 +115,30 @@ export function Sidebar({
       </button>
 
       <div className="sidebar__block">
-        <span className="sidebar__label">Model</span>
-        <span className="sidebar__value mono">{settings.model}</span>
+        <label className="sidebar__label" htmlFor="sidebar-model">
+          Model
+        </label>
+        {canPick ? (
+          <select
+            id="sidebar-model"
+            className="sidebar__value sidebar__select mono"
+            value={settings.model}
+            onChange={(e) => onPickModel(e.currentTarget.value)}
+            title="Every model that supports tool calling. Settings shows prices, concerns, and runs the tool-calling check."
+          >
+            {pickable.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.id} · ${m.inputPerMtok.toFixed(2)} in / $
+                {m.outputPerMtok.toFixed(2)} out per Mtok
+                {m.verified === true && " · checked"}
+                {m.verified === false && " · check failed"}
+                {m.verified === null && " · unchecked"}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <span className="sidebar__value mono">{settings.model}</span>
+        )}
       </div>
 
       <div className={`meter${near ? " meter--near" : ""}`}>
@@ -128,6 +175,22 @@ export function Sidebar({
           New conversation
         </button>
         <button
+          className="btn btn--ghost btn--wide"
+          onClick={onOpenHistory}
+          disabled={busy}
+          title="Reopen or delete a saved conversation"
+        >
+          Conversations…
+        </button>
+        <button
+          className="btn btn--ghost btn--wide"
+          onClick={onSaveTranscript}
+          disabled={!canSaveTranscript}
+          title="Write this conversation to a Markdown file"
+        >
+          Save transcript…
+        </button>
+        <button
           className={
             settings.planMode
               ? "btn btn--wide btn--plan-on"
@@ -158,22 +221,6 @@ export function Sidebar({
           {settings.bypassPermissions
             ? "Permission prompts: off"
             : "Permission prompts: on"}
-        </button>
-        <button
-          className="btn btn--ghost btn--wide"
-          onClick={onOpenHistory}
-          disabled={busy}
-          title="Reopen or delete a saved conversation"
-        >
-          Conversations…
-        </button>
-        <button
-          className="btn btn--ghost btn--wide"
-          onClick={onSaveTranscript}
-          disabled={!canSaveTranscript}
-          title="Write this conversation to a Markdown file"
-        >
-          Save transcript…
         </button>
         <button className="btn btn--ghost btn--wide" onClick={onOpenSettings}>
           Settings

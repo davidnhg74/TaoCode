@@ -129,6 +129,24 @@ body {
   letter-spacing: 0.01em;
 }
 
+/* Matches .sidebar__value so switching the model does not look like a form
+   dropped into the sidebar. The native arrow is kept: it is the only thing
+   that says this is a control rather than a label. */
+.sidebar__select {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.sidebar__select:focus-visible {
+  outline: var(--border-width) solid var(--accent);
+  outline-offset: var(--space-1);
+}
+
 .sidebar__label {
   display: block;
   font-size: var(--text-xs);

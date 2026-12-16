@@ -21,7 +21,7 @@ import {
   toMarkdown,
   transcriptFilename,
 } from "./transcript";
-import type { SessionRow } from "./types";
+import type { ModelRow, SessionRow } from "./types";
 import {
   STOP_EXPLANATIONS,
   type Entry,
@@ -61,12 +61,33 @@ export default function App() {
   /** Reason from a `toolAutoApproved`, attached to the `toolStarted` after it. */
   const autoReason = useRef<string | null>(null);
 
+  const [models, setModels] = useState<ModelRow[] | null>(null);
+
   useEffect(() => {
     ipc
       .settingsGet()
       .then(setSettings)
       .catch((e) => setBootError(String(e)));
   }, []);
+
+  // For the sidebar's picker. Failure is deliberately silent: it needs a key,
+  // a project and the network, and none of those being ready yet is the
+  // ordinary case at launch, not something to put in the transcript. The
+  // sidebar falls back to showing the model as text.
+  useEffect(() => {
+    if (!settings?.hasKey || !settings.workspace) return;
+    let live = true;
+    void ipc
+      .modelsList()
+      .then((rows) => {
+        if (live) setModels(rows);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [settings?.hasKey, settings?.workspace]);
+
 
   const push = useCallback((e: Entry) => setEntries((prev) => [...prev, e]), []);
 
@@ -283,6 +304,27 @@ export default function App() {
     [push],
   );
 
+  // Switching model drops the live conversation, so the backend refuses it
+  // while a turn is running and says so. Reported through the transcript for
+  // the same reason as the permission toggle: a picker that silently snaps
+  // back to its old value is unreadable.
+  const onPickModel = useCallback(
+    (id: string) => {
+      void ipc
+        .settingsSet({ model: id })
+        .then(setSettings)
+        .catch((e: unknown) => {
+          push({
+            id: nextId(),
+            role: "notice",
+            text: "Could not change the model: " + String(e),
+            tone: "error",
+          });
+        });
+    },
+    [push],
+  );
+
   // Mirrors the Settings toggle. The backend refuses this while a turn is
   // running, so the failure is reported where the user is already looking —
   // the transcript — rather than swallowed. A toggle that appears to do
@@ -411,6 +453,8 @@ export default function App() {
         cacheHitRate={cacheHitRate}
         busy={busy}
         onPickFolder={onPickFolder}
+        models={models}
+        onPickModel={onPickModel}
         onOpenSettings={() => setView("settings")}
         onNewChat={onNewChat}
         onOpenHistory={openHistory}
